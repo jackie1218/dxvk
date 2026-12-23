@@ -53,11 +53,11 @@ namespace dxvk {
       return desc;
     }
     
-    Rc<DxvkBufferView> GetBufferView() const {
+    const Rc<DxvkBufferView>& GetBufferView() const {
       return m_bufferView;
     }
     
-    Rc<DxvkImageView> GetImageView() const {
+    const Rc<DxvkImageView>& GetImageView() const {
       return m_imageView;
     }
 

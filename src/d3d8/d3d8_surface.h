@@ -33,6 +33,14 @@ namespace dxvk {
 
     HRESULT STDMETHODCALLTYPE UnlockRect() final;
 
+    UINT GetWidth() const { return m_width; }
+    UINT GetHeight() const { return m_height; }
+
+  private:
+
+    UINT m_width  = 0;
+    UINT m_height = 0;
+
   };
 
 }

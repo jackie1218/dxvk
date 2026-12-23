@@ -21,7 +21,7 @@ namespace dxvk::sync {
   public:
 
     void lock() {
-      uint32_t ticket = m_counter.fetch_add(1);
+      uint32_t ticket = m_counter.fetch_add(1, std::memory_order_relaxed);
 
       spin(200, [this, ticket] {
         return m_serving.load(std::memory_order_acquire) == ticket;
@@ -29,7 +29,7 @@ namespace dxvk::sync {
     }
 
     void unlock() {
-      uint32_t serveNext = m_serving.load() + 1;
+      uint32_t serveNext = m_serving.load(std::memory_order_relaxed) + 1;
       m_serving.store(serveNext, std::memory_order_release);
     }
 

@@ -368,7 +368,6 @@ namespace dxvk {
       // safely ignore the MapBuffer return value here
       D3D11_MAPPED_SUBRESOURCE mapInfo;
       MapBuffer(pDstBuffer, &mapInfo);
-      AddMapEntry(pDstBuffer->GetCookie(), mapInfo);
       mapPtr = mapInfo.pData;
     }
 
@@ -426,25 +425,16 @@ namespace dxvk {
 
   D3D11_MAPPED_SUBRESOURCE D3D11DeferredContext::FindMapEntry(
           uint64_t                      Cookie) {
-    // Recently mapped resources as well as entries with
-    // up-to-date map infos will be located at the end
-    // of the resource array, so scan in reverse order.
-    size_t size = m_mappedResources.size();
-
-    for (size_t i = 1; i <= size; i++) {
-      const auto& entry = m_mappedResources[size - i];
-
-      if (entry.ResourceCookie == Cookie)
-        return entry.MapInfo;
-    }
-
-    return D3D11_MAPPED_SUBRESOURCE();
+    auto entry = m_mappedResources.find(Cookie);
+    return entry != m_mappedResources.end()
+      ? entry->second
+      : D3D11_MAPPED_SUBRESOURCE();
   }
 
   void D3D11DeferredContext::AddMapEntry(
           uint64_t                      Cookie,
     const D3D11_MAPPED_SUBRESOURCE&     MapInfo) {
-    m_mappedResources.push_back({ Cookie, MapInfo });
+    m_mappedResources[Cookie] = MapInfo;
   }
 
 }

@@ -120,11 +120,11 @@ namespace dxvk {
       return m_cookie;
     }
 
-    Rc<DxvkBuffer> GetBuffer() const {
+    const Rc<DxvkBuffer>& GetBuffer() const {
       return m_buffer;
     }
 
-    Rc<DxvkSparsePageAllocator> GetSparseAllocator() const {
+    const Rc<DxvkSparsePageAllocator>& GetSparseAllocator() const {
       return m_sparseAllocator;
     }
     

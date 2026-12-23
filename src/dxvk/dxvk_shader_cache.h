@@ -127,7 +127,8 @@ namespace dxvk {
 
     std::atomic<Status>           m_status = { Status::Uninitialized };
 
-    std::unordered_map<LutKey, LutEntry, DxvkHash, DxvkEq> m_lut;
+    dxvk::shared_mutex            m_lutMutex;
+    std::unordered_map<LutKey, std::optional<LutEntry>, DxvkHash, DxvkEq> m_lut;
 
     dxvk::mutex                   m_writeMutex;
     dxvk::condition_variable      m_writeCond;

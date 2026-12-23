@@ -694,9 +694,13 @@ namespace dxvk {
   std::vector<DxvkRelocationEntry> DxvkRelocationList::poll(
           uint32_t                    count,
           VkDeviceSize                size) {
+    std::vector<DxvkRelocationEntry> result;
+
+    if (likely(!m_entryCount.load(std::memory_order_acquire)))
+      return result;
+
     std::lock_guard lock(m_mutex);
 
-    std::vector<DxvkRelocationEntry> result;
     count = std::min(count, uint32_t(m_entries.size()));
 
     if (!count)
@@ -734,6 +738,7 @@ namespace dxvk {
       iter = m_entries.erase(iter);
     }
 
+    m_entryCount.store(uint32_t(m_entries.size()), std::memory_order_release);
     return result;
   }
 
@@ -777,6 +782,7 @@ namespace dxvk {
       std::forward_as_tuple(key),
       std::forward_as_tuple(std::move(resource), mode, changesResidency));
 
+    m_entryCount.store(uint32_t(m_entries.size()), std::memory_order_release);
     return true;
   }
 
@@ -785,6 +791,7 @@ namespace dxvk {
     std::lock_guard lock(m_mutex);
     m_resources.clear();
     m_entries.clear();
+    m_entryCount.store(0u, std::memory_order_release);
   }
 
 
@@ -1142,7 +1149,8 @@ namespace dxvk {
       // If we have an existing global allocation from earlier, make sure it is suitable
       if (!allocation || !(requirements.memoryRequirements.memoryTypeBits & (1u << allocation->m_type->index))
        || (allocation->m_size < requirements.memoryRequirements.size)
-       || (allocation->m_address & requirements.memoryRequirements.alignment))
+       || (requirements.memoryRequirements.alignment > 1u
+        && (allocation->m_address & (requirements.memoryRequirements.alignment - 1u))))
         allocation = allocateMemory(requirements.memoryRequirements, allocationInfo);
 
       if (!allocation && (allocationInfo.properties & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)

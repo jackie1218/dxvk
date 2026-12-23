@@ -7,6 +7,7 @@
 #include "../rc/util_rc.h"
 
 #include "../thread.h"
+#include "../util_likely.h"
 
 namespace dxvk::sync {
   
@@ -101,24 +102,32 @@ namespace dxvk::sync {
     }
 
     void signal(uint64_t value) {
-      std::unique_lock<dxvk::mutex> lock(m_mutex);
-      m_value.store(value, std::memory_order_release);
-      m_cond.notify_all();
+      m_value.store(value, std::memory_order_seq_cst);
+
+      if (unlikely(m_waiters.load(std::memory_order_seq_cst) != 0u)) {
+        std::unique_lock<dxvk::mutex> lock(m_mutex);
+        m_cond.notify_all();
+      }
     }
     
     void wait(uint64_t value) {
-      if (value <= m_value.load(std::memory_order_acquire))
+      if (likely(value <= m_value.load(std::memory_order_acquire)))
         return;
 
       std::unique_lock<dxvk::mutex> lock(m_mutex);
+      m_waiters.fetch_add(1u, std::memory_order_seq_cst);
+
       m_cond.wait(lock, [this, value] {
-        return value <= m_value.load(std::memory_order_acquire);
+        return value <= m_value.load(std::memory_order_seq_cst);
       });
+
+      m_waiters.fetch_sub(1u, std::memory_order_relaxed);
     }
 
   private:
 
     std::atomic<uint64_t>    m_value;
+    std::atomic<uint32_t>    m_waiters = { 0u };
     dxvk::mutex              m_mutex;
     dxvk::condition_variable m_cond;
 

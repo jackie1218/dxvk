@@ -1,5 +1,7 @@
 #pragma once
 
+#include <atomic>
+
 #include "../dxvk/dxvk_staging.h"
 
 #include "d3d11_buffer.h"
@@ -40,6 +42,9 @@ namespace dxvk {
     ~D3D11Initializer();
 
     void FlushCsChunk() {
+      if (likely(!m_hasCommands.load(std::memory_order_acquire)))
+        return;
+
       std::lock_guard<dxvk::mutex> lock(m_mutex);
 
       if (!m_csChunk->empty())
@@ -85,6 +90,8 @@ namespace dxvk {
 
     uint32_t          m_csCommands = 0u;
     DxvkCsChunkRef    m_csChunk;
+
+    std::atomic<bool> m_hasCommands = { false };
 
     void InitDeviceLocalBuffer(
             D3D11Buffer*                pBuffer,
@@ -153,6 +160,8 @@ namespace dxvk {
 
         m_csChunk->push(command);
       }
+
+      m_hasCommands.store(true, std::memory_order_release);
     }
 
   };

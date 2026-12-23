@@ -2828,12 +2828,15 @@ namespace dxvk {
   
   
   void DxvkContext::setInputAssemblyState(const DxvkInputAssemblyState& ia) {
-    m_state.gp.state.ia = DxvkIaInfo(
+    DxvkIaInfo iaInfo(
       ia.primitiveTopology(),
       ia.primitiveRestart(),
       ia.patchVertexCount());
-    
-    m_flags.set(DxvkContextFlag::GpDirtyPipelineState);
+
+    if (std::memcmp(&m_state.gp.state.ia, &iaInfo, sizeof(iaInfo))) {
+      m_state.gp.state.ia = iaInfo;
+      m_flags.set(DxvkContextFlag::GpDirtyPipelineState);
+    }
   }
   
   
@@ -2940,14 +2943,17 @@ namespace dxvk {
   
   
   void DxvkContext::setMultisampleState(const DxvkMultisampleState& ms) {
-    m_state.gp.state.ms = DxvkMsInfo(
+    DxvkMsInfo msInfo(
       m_state.gp.state.ms.sampleCount(),
       ms.sampleMask(),
       ms.alphaToCoverage());
 
-    m_flags.set(
-      DxvkContextFlag::GpDirtyPipelineState,
-      DxvkContextFlag::GpDirtyMultisampleState);
+    if (std::memcmp(&m_state.gp.state.ms, &msInfo, sizeof(msInfo))) {
+      m_state.gp.state.ms = msInfo;
+      m_flags.set(
+        DxvkContextFlag::GpDirtyPipelineState,
+        DxvkContextFlag::GpDirtyMultisampleState);
+    }
   }
   
   
@@ -2967,19 +2973,22 @@ namespace dxvk {
   
   
   void DxvkContext::setLogicOpState(const DxvkLogicOpState& lo) {
-    m_state.gp.state.om = DxvkOmInfo(
+    DxvkOmInfo omInfo(
       lo.logicOpEnable(),
       lo.logicOp(),
       m_state.gp.state.om.feedbackLoop());
-    
-    m_flags.set(DxvkContextFlag::GpDirtyPipelineState);
+
+    if (std::memcmp(&m_state.gp.state.om, &omInfo, sizeof(omInfo))) {
+      m_state.gp.state.om = omInfo;
+      m_flags.set(DxvkContextFlag::GpDirtyPipelineState);
+    }
   }
   
   
   void DxvkContext::setBlendMode(
           uint32_t            attachment,
     const DxvkBlendMode&      blendMode) {
-    m_state.gp.state.omBlend[attachment] = DxvkOmAttachmentBlend(
+    DxvkOmAttachmentBlend omBlend(
       blendMode.blendEnable(),
       blendMode.colorSrcFactor(),
       blendMode.colorDstFactor(),
@@ -2989,7 +2998,10 @@ namespace dxvk {
       blendMode.alphaBlendOp(),
       blendMode.writeMask());
 
-    m_flags.set(DxvkContextFlag::GpDirtyPipelineState);
+    if (std::memcmp(&m_state.gp.state.omBlend[attachment], &omBlend, sizeof(omBlend))) {
+      m_state.gp.state.omBlend[attachment] = omBlend;
+      m_flags.set(DxvkContextFlag::GpDirtyPipelineState);
+    }
   }
 
 
@@ -7721,7 +7733,7 @@ namespace dxvk {
     const VkImageSubresourceRange& subresources) {
     for (auto& entry : m_deferredClears) {
       if ((entry.imageView->image() == &image)
-       && ((entry.clearAspects | entry.discardAspects) | subresources.aspectMask)
+       && ((entry.clearAspects | entry.discardAspects) & subresources.aspectMask)
        && (vk::checkSubresourceRangeOverlap(entry.imageView->imageSubresources(), subresources)))
         return &entry;
     }
@@ -10438,6 +10450,8 @@ namespace dxvk {
 
     if (!dirty || subresources.levelCount == 1u || subresources.layerCount == layerCount)
       return dirty;
+
+    dirty = false;
 
     for (uint32_t i = subresources.baseMipLevel; i < subresources.baseMipLevel + subresources.levelCount && !dirty; i++) {
       range.rangeStart = image.getSubresourceStartAddress(i, subresources.baseArrayLayer);

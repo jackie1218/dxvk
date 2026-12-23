@@ -471,6 +471,10 @@ namespace dxvk {
       entry.srcAccessMask &= vk::AccessWriteMask;
       entry.dstStageMask &= vk::StageDeviceMask;
       entry.dstAccessMask &= vk::AccessDeviceMask;
+
+      m_imageSrcStages |= entry.srcStageMask;
+      m_imageSrcAccess |= entry.srcAccessMask;
+      m_imageDstAccess |= entry.dstAccessMask;
     } else {
       m_memoryBarrier.srcStageMask |= barrier.srcStageMask & vk::StageDeviceMask;
       m_memoryBarrier.srcAccessMask |= barrier.srcAccessMask & vk::AccessWriteMask;
@@ -503,6 +507,10 @@ namespace dxvk {
     m_memoryBarrier.srcAccessMask = 0u;
     m_memoryBarrier.dstStageMask = 0u;
     m_memoryBarrier.dstAccessMask = 0u;
+
+    m_imageSrcStages = 0u;
+    m_imageSrcAccess = 0u;
+    m_imageDstAccess = 0u;
 
     m_imageBarriers.clear();
   }

@@ -3,11 +3,14 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <new>
 #include <initializer_list>
 #include <type_traits>
 #include <utility>
+
+#include "util_likely.h"
 
 namespace dxvk {
 
@@ -86,10 +89,19 @@ public:
   /** Initialize small vector from initializer list */
   small_vector(const std::initializer_list<T>& list, const Allocator& alloc = Allocator())
   : small_vector(alloc) {
-    reserve(list.size());
+    size_t count = list.size();
+    reserve(count);
 
-    for (auto iter = list.begin(); iter != list.end(); iter++)
-      new (ptr(m_state.size++)) T(*iter);
+    T* dst = data();
+
+    if constexpr (std::is_trivially_copyable_v<T>) {
+      if (count)
+        std::memcpy(static_cast<void*>(dst), static_cast<const void*>(list.begin()), count * sizeof(T));
+      m_state.size = count;
+    } else {
+      for (auto iter = list.begin(); iter != list.end(); iter++)
+        new (dst + m_state.size++) T(*iter);
+    }
   }
 
   /** Move constructor. */
@@ -183,72 +195,74 @@ public:
 
   /** Allocates enough storage for \c n elements. */
   void reserve(size_t n) {
-    n = pick_capacity(n);
-
-    if (n <= capacity())
+    if (likely(n <= capacity()))
       return;
 
-    T* data = m_state.getAllocator().allocate(n);
-
-    for (size_t i = 0; i < size(); i++) {
-      auto object = std::launder(ptr(i));
-
-      new (&data[i]) T(std::move(*object));
-      object->~T();
-    }
-
-    if (!is_embedded())
-      m_state.getAllocator().deallocate(u.m_ptr, capacity());
-
-    m_state.capacity = n;
-    u.m_ptr = data;
+    grow(n);
   }
 
   /** Creates the given number of elements. */
   void resize(size_t n, T value = T()) {
     reserve(n);
 
-    for (size_t i = n; i < size(); i++)
-      std::launder(ptr(i))->~T();
+    T* base = data();
+    size_t oldSize = size();
 
-    for (size_t i = size(); i < n; i++)
-      new (ptr(i)) T(value);
+    if constexpr (!std::is_trivially_destructible_v<T>) {
+      for (size_t i = n; i < oldSize; i++)
+        std::launder(base + i)->~T();
+    }
+
+    for (size_t i = oldSize; i < n; i++)
+      new (base + i) T(value);
 
     m_state.size = n;
   }
 
   /** Appends an element. */
   void push_back(const T& object) {
-    reserve(m_state.size + 1);
+    if (unlikely(m_state.size == m_state.capacity))
+      grow(m_state.size + 1);
     new (ptr(m_state.size++)) T(object);
   }
 
   /** Appends an element with move semantics. */
   void push_back(T&& object) {
-    reserve(m_state.size + 1);
+    if (unlikely(m_state.size == m_state.capacity))
+      grow(m_state.size + 1);
     new (ptr(m_state.size++)) T(std::move(object));
   }
 
   /** Constructs an element in-place at the end of the array. */
   template<typename... Args>
   T& emplace_back(Args&&... args) {
-    reserve(m_state.size + 1);
+    if (unlikely(m_state.size == m_state.capacity))
+      grow(m_state.size + 1);
     return *(new (ptr(m_state.size++)) T(std::forward<Args>(args)...));
   }
 
   /** Removes an element at a given index. */
   iterator erase(size_t idx) {
-    std::launder(ptr(idx))->~T();
+    T* base = data();
+    size_t last = size() - 1;
 
-    for (size_t i = idx; i < size() - 1; i++) {
-      auto object = std::launder(ptr(i + 1));
+    if constexpr (std::is_trivially_copyable_v<T>) {
+      if (idx < last)
+        std::memmove(static_cast<void*>(base + idx), static_cast<const void*>(base + idx + 1), (last - idx) * sizeof(T));
+    } else {
+      std::launder(base + idx)->~T();
 
-      new (ptr(i)) T(std::move(*object));
-      object->~T();
+      for (size_t i = idx; i < last; i++) {
+        auto object = std::launder(base + i + 1);
+
+        new (base + i) T(std::move(*object));
+        if constexpr (!std::is_trivially_destructible_v<T>)
+          object->~T();
+      }
     }
 
-    m_state.size--;
-    return begin() + idx;
+    m_state.size = last;
+    return base + idx;
   }
 
   /** Removes an element at a given iterator. */
@@ -270,14 +284,21 @@ public:
 
   /** Removes last element from array. */
   void pop_back() {
-    std::launder(ptr(--m_state.size))->~T();
+    --m_state.size;
+
+    if constexpr (!std::is_trivially_destructible_v<T>)
+      std::launder(ptr(m_state.size))->~T();
   }
 
   /** Removes all elements from array. Does
    *  not deallcate any storage. */
   void clear() {
-    for (size_t i = 1; i <= size(); i++)
-      std::launder(ptr(size() - i))->~T();
+    if constexpr (!std::is_trivially_destructible_v<T>) {
+      T* base = data();
+
+      for (size_t i = size(); i > 0; i--)
+        std::launder(base + (i - 1))->~T();
+    }
 
     m_state.size = 0;
   }
@@ -290,16 +311,25 @@ public:
 
     auto oldCapacity = capacity();
     auto oldStorage = u.m_ptr;
+    size_t count = size();
 
     /* Capacity must be at least as large as the embedded storage */
-    m_state.capacity = std::max(size(), EmbeddedCapacity);
+    m_state.capacity = std::max(count, EmbeddedCapacity);
 
     if (!is_embedded())
       u.m_ptr = m_state.getAllocator().allocate(capacity());
 
-    for (size_t i = 0u; i < size(); i++) {
-      new (ptr(i)) T(std::move(oldStorage[i]));
-      oldStorage[i].~T();
+    T* dst = data();
+
+    if constexpr (std::is_trivially_copyable_v<T>) {
+      if (count)
+        std::memcpy(static_cast<void*>(dst), static_cast<const void*>(oldStorage), count * sizeof(T));
+    } else {
+      for (size_t i = 0u; i < count; i++) {
+        new (dst + i) T(std::move(oldStorage[i]));
+        if constexpr (!std::is_trivially_destructible_v<T>)
+          oldStorage[i].~T();
+      }
     }
 
     m_state.getAllocator().deallocate(oldStorage, oldCapacity);
@@ -345,6 +375,39 @@ private:
     return newCapacity;
   }
 
+  /** Cold path for growing storage to hold at least \c n elements. */
+#if defined(__GNUC__)
+  __attribute__((noinline))
+#elif defined(_MSC_VER)
+  __declspec(noinline)
+#endif
+  void grow(size_t n) {
+    n = pick_capacity(n);
+
+    T* newData = m_state.getAllocator().allocate(n);
+    T* oldData = data();
+    size_t count = size();
+
+    if constexpr (std::is_trivially_copyable_v<T>) {
+      if (count)
+        std::memcpy(static_cast<void*>(newData), static_cast<const void*>(oldData), count * sizeof(T));
+    } else {
+      for (size_t i = 0; i < count; i++) {
+        auto object = std::launder(oldData + i);
+
+        new (&newData[i]) T(std::move(*object));
+        if constexpr (!std::is_trivially_destructible_v<T>)
+          object->~T();
+      }
+    }
+
+    if (!is_embedded())
+      m_state.getAllocator().deallocate(u.m_ptr, capacity());
+
+    m_state.capacity = n;
+    u.m_ptr = newData;
+  }
+
   /** Retrieves raw pointer to element. Must be laundered
    *  before use since it may point to local storage. */
   T* ptr(size_t idx) {
@@ -361,8 +424,13 @@ private:
 
   /** Frees all elements and deallocates storage. */
   void free() {
-    for (size_t i = 0; i < size(); i++)
-      std::launder(ptr(i))->~T();
+    if constexpr (!std::is_trivially_destructible_v<T>) {
+      T* base = data();
+      size_t count = size();
+
+      for (size_t i = 0; i < count; i++)
+        std::launder(base + i)->~T();
+    }
 
     if (!is_embedded())
       m_state.getAllocator().deallocate(u.m_ptr, capacity());
@@ -384,13 +452,23 @@ private:
       /* Move individual elements if the source capacity is not
        * greater than either vector's embedded capacity, since
        * the capacity determines which storage to use. */
-      reserve(other.size());
+      size_t count = other.size();
+      reserve(count);
 
-      for (size_t i = 0; i < other.size(); i++) {
-        auto object = std::launder(other.ptr(i));
+      T* dst = data();
+      T* src = other.data();
 
-        new (ptr(i)) T(std::move(*object));
-        object->~T();
+      if constexpr (std::is_trivially_copyable_v<T>) {
+        if (count)
+          std::memcpy(static_cast<void*>(dst), static_cast<const void*>(src), count * sizeof(T));
+      } else {
+        for (size_t i = 0; i < count; i++) {
+          auto object = std::launder(src + i);
+
+          new (dst + i) T(std::move(*object));
+          if constexpr (!std::is_trivially_destructible_v<T>)
+            object->~T();
+        }
       }
 
       m_state.size = std::exchange(other.m_state.size, size_t(0));
@@ -406,10 +484,21 @@ private:
    *  that the destination vector is empty. */
   template<size_t N_, typename Allocator_>
   void copy(const small_vector<T, N_, Allocator_>& other) {
-    reserve(other.size());
+    size_t count = other.size();
+    reserve(count);
 
-    for (size_t i = 0; i < other.size(); i++)
-      emplace_back(other[i]);
+    T* dst = data();
+    const T* src = other.data();
+
+    if constexpr (std::is_trivially_copyable_v<T>) {
+      if (count)
+        std::memcpy(static_cast<void*>(dst), static_cast<const void*>(src), count * sizeof(T));
+    } else {
+      for (size_t i = 0; i < count; i++)
+        new (dst + i) T(*std::launder(src + i));
+    }
+
+    m_state.size = count;
   }
 
   /** Ensures free element at given index */
@@ -417,14 +506,22 @@ private:
     size_t last = size();
     reserve(last + 1u);
 
-    while (last > idx) {
-      auto prev = std::launder(ptr(last - 1u));
-      new (ptr(last--)) T(std::move(*prev));
-      prev->~T();
+    T* base = data();
+
+    if constexpr (std::is_trivially_copyable_v<T>) {
+      if (last > idx)
+        std::memmove(static_cast<void*>(base + idx + 1u), static_cast<const void*>(base + idx), (last - idx) * sizeof(T));
+    } else {
+      while (last > idx) {
+        auto prev = std::launder(base + (last - 1u));
+        new (base + last--) T(std::move(*prev));
+        if constexpr (!std::is_trivially_destructible_v<T>)
+          prev->~T();
+      }
     }
 
     m_state.size++;
-    return ptr(idx);
+    return base + idx;
   }
 
 };

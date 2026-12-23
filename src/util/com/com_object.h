@@ -41,39 +41,42 @@ namespace dxvk {
     virtual ~ComObject() { }
     
     ULONG STDMETHODCALLTYPE AddRef() {
-      uint32_t refCount = m_refCount++;
+      uint32_t refCount = m_refCount.fetch_add(1u, std::memory_order_relaxed);
       if (unlikely(!refCount))
         AddRefPrivate();
       return refCount + 1;
     }
     
     ULONG STDMETHODCALLTYPE Release() {
-      uint32_t refCount = --m_refCount;
-      if (unlikely(!refCount))
+      uint32_t refCount = m_refCount.fetch_sub(1u, std::memory_order_release) - 1u;
+      if (unlikely(!refCount)) {
+        std::atomic_thread_fence(std::memory_order_acquire);
         ReleasePrivate();
+      }
       return refCount;
     }
 
 
     void AddRefPrivate() {
-      ++m_refPrivate;
+      m_refPrivate.fetch_add(1u, std::memory_order_relaxed);
     }
 
 
     void ReleasePrivate() {
-      uint32_t refPrivate = --m_refPrivate;
+      uint32_t refPrivate = m_refPrivate.fetch_sub(1u, std::memory_order_release) - 1u;
       if (unlikely(!refPrivate)) {
-        m_refPrivate += 0x80000000;
+        std::atomic_thread_fence(std::memory_order_acquire);
+        m_refPrivate.fetch_add(0x80000000u, std::memory_order_relaxed);
         delete this;
       }
     }
 
     ULONG GetPrivateRefCount() const {
-      return m_refPrivate.load();
+      return m_refPrivate.load(std::memory_order_acquire);
     }
 
     bool HasLiveReferences() const {
-      return bool(m_refCount.load() | (m_refPrivate.load() & 0x7FFFFFFF));
+      return bool(m_refCount.load(std::memory_order_acquire) | (m_refPrivate.load(std::memory_order_acquire) & 0x7FFFFFFF));
     }
 
   protected:
@@ -100,13 +103,14 @@ namespace dxvk {
   public:
 
     ULONG STDMETHODCALLTYPE Release() {
-      ULONG refCount = this->m_refCount;
+      ULONG refCount = this->m_refCount.load(std::memory_order_relaxed);
       if (likely(refCount != 0ul)) {
-        this->m_refCount--;
-        refCount--;
+        refCount = this->m_refCount.fetch_sub(1u, std::memory_order_release) - 1u;
 
-        if (refCount == 0ul)
+        if (unlikely(refCount == 0ul)) {
+          std::atomic_thread_fence(std::memory_order_acquire);
           this->ReleasePrivate();
+        }
       }
 
       return refCount;

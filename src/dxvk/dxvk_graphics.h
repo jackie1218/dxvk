@@ -619,6 +619,22 @@ namespace dxvk {
     void releasePipeline();
 
     /**
+     * \brief Updates tracking ID for pipeline object
+     *
+     * Used when tracking submissions.
+     * \param [in] trackingId Tracking ID
+     * \returns \c true if the tracking ID has been updated,
+     *    \c false if the pipeline was already tracked with this ID.
+     */
+    bool trackId(uint64_t trackingId) {
+      if (trackingId <= m_trackingId)
+        return false;
+
+      m_trackingId = trackingId;
+      return true;
+    }
+
+    /**
      * \brief Queries debug name for the pipeline
      *
      * The pipeline debug name contains the debug name of
@@ -648,6 +664,7 @@ namespace dxvk {
     uint32_t m_fsOut = 0;
 
     uint32_t m_specConstantMask = 0;
+    uint64_t m_trackingId = 0u;
 
     std::string m_debugName;
 

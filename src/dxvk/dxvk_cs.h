@@ -579,6 +579,7 @@ namespace dxvk {
 
     std::atomic<uint64_t>       m_seqHighPrio = { 0u };
     std::atomic<uint64_t>       m_seqOrdered  = { 0u };
+    std::atomic<uint32_t>       m_syncWaiters = { 0u };
 
     std::atomic<bool>           m_stopped     = { false };
     std::atomic<bool>           m_hasHighPrio = { false };
@@ -587,6 +588,8 @@ namespace dxvk {
     dxvk::mutex                 m_mutex;
     dxvk::condition_variable    m_condOnAdd;
     dxvk::condition_variable    m_condOnSync;
+
+    bool                        m_workerSleeping = false;
 
     DxvkCsChunkQueue            m_queueOrdered;
     DxvkCsChunkQueue            m_queueHighPrio;

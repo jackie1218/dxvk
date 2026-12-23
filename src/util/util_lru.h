@@ -12,13 +12,15 @@ namespace dxvk {
 
     void insert(T value) {
       auto cacheIter = m_cache.find(value);
-      if (cacheIter != m_cache.end())
-        m_list.erase(cacheIter->second);
+      if (cacheIter != m_cache.end()) {
+        m_list.splice(m_list.end(), m_list, cacheIter->second);
+        return;
+      }
 
       m_list.push_back(value);
       auto iter = m_list.cend();
       iter--;
-      m_cache[value] = iter;
+      m_cache.emplace(std::move(value), iter);
     }
 
     void remove(const T& value) {
@@ -41,11 +43,7 @@ namespace dxvk {
       if (cacheIter == m_cache.end())
         return;
 
-      m_list.erase(cacheIter->second);
-      m_list.push_back(value);
-      auto iter = m_list.cend();
-      --iter;
-      m_cache[value] = iter;
+      m_list.splice(m_list.end(), m_list, cacheIter->second);
     }
 
     const_iterator leastRecentlyUsedIter() const {

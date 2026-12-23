@@ -116,6 +116,7 @@ namespace dxvk {
   
   uint64_t DxvkCsThread::dispatchChunk(DxvkCsChunkRef&& chunk) {
     uint64_t seq;
+    bool wakeWorker = false;
 
     { std::unique_lock<dxvk::mutex> lock(m_mutex);
       seq = ++m_queueOrdered.seqDispatch;
@@ -124,8 +125,14 @@ namespace dxvk {
       entry.chunk = std::move(chunk);
       entry.seq = seq;
 
-      m_condOnAdd.notify_one();
+      if (m_workerSleeping) {
+        m_workerSleeping = false;
+        wakeWorker = true;
+      }
     }
+
+    if (wakeWorker)
+      m_condOnAdd.notify_one();
 
     if (seq >= MaxQueuedCsChunks)
       synchronize(seq - MaxQueuedCsChunks);
@@ -136,6 +143,7 @@ namespace dxvk {
 
   void DxvkCsThread::injectChunk(DxvkCsQueue queue, DxvkCsChunkRef&& chunk, bool synchronize) {
     uint64_t timeline = 0u;
+    bool wakeWorker = false;
 
     { std::unique_lock<dxvk::mutex> lock(m_mutex);
       auto& q = getQueue(queue);
@@ -147,7 +155,10 @@ namespace dxvk {
       entry.chunk = std::move(chunk);
       entry.seq = timeline;
 
-      m_condOnAdd.notify_one();
+      if (m_workerSleeping) {
+        m_workerSleeping = false;
+        wakeWorker = true;
+      }
 
       if (queue == DxvkCsQueue::HighPriority) {
         // Worker will check this flag after executing any
@@ -156,12 +167,22 @@ namespace dxvk {
       }
     }
 
-    if (synchronize) {
-      std::unique_lock<dxvk::mutex> lock(m_counterMutex);
+    if (wakeWorker)
+      m_condOnAdd.notify_one();
 
-      m_condOnSync.wait(lock, [this, queue, timeline] {
-        return getCounter(queue).load() >= timeline;
-      });
+    if (synchronize) {
+      auto& counter = getCounter(queue);
+
+      if (counter.load(std::memory_order_acquire) < timeline) {
+        std::unique_lock<dxvk::mutex> lock(m_counterMutex);
+        m_syncWaiters.fetch_add(1u, std::memory_order_seq_cst);
+
+        m_condOnSync.wait(lock, [&counter, timeline] {
+          return counter.load(std::memory_order_seq_cst) >= timeline;
+        });
+
+        m_syncWaiters.fetch_sub(1u, std::memory_order_relaxed);
+      }
     }
   }
 
@@ -169,19 +190,26 @@ namespace dxvk {
   void DxvkCsThread::synchronize(uint64_t seq) {
     // Avoid locking if we know the sync is a no-op, may
     // reduce overhead if this is being called frequently
-    if (seq > m_seqOrdered.load()) {
+    if (seq > m_seqOrdered.load(std::memory_order_acquire)) {
       // We don't need to lock the queue here, if synchronization
       // happens while another thread is submitting then there is
       // an inherent race anyway
       if (seq == SynchronizeAll)
         seq = m_queueOrdered.seqDispatch;
 
+      if (seq <= m_seqOrdered.load(std::memory_order_acquire))
+        return;
+
       auto t0 = dxvk::high_resolution_clock::now();
 
       { std::unique_lock<dxvk::mutex> lock(m_counterMutex);
+        m_syncWaiters.fetch_add(1u, std::memory_order_seq_cst);
+
         m_condOnSync.wait(lock, [this, seq] {
-          return m_seqOrdered.load() >= seq;
+          return m_seqOrdered.load(std::memory_order_seq_cst) >= seq;
         });
+
+        m_syncWaiters.fetch_sub(1u, std::memory_order_relaxed);
       }
 
       auto t1 = dxvk::high_resolution_clock::now();
@@ -214,9 +242,11 @@ namespace dxvk {
           if (unlikely(!pred())) {
             auto t0 = dxvk::high_resolution_clock::now();
 
+            m_workerSleeping = true;
             m_condOnAdd.wait(lock, [&] {
               return pred();
             });
+            m_workerSleeping = false;
 
             auto t1 = dxvk::high_resolution_clock::now();
             m_device->addStatCtr(DxvkStatCounter::CsIdleTicks, std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count());
@@ -253,14 +283,15 @@ namespace dxvk {
           entry.chunk->executeAll(m_context.ptr());
 
           if (entry.seq) {
-            // Use a separate mutex for the chunk counter, this will only
-            // ever be contested if synchronization is actually necessary.
-            std::lock_guard lock(m_counterMutex);
-
+            // Dekker seq_cst fence with waiters: store the updated sequence
+            // number before checking m_syncWaiters so no waiter can miss a wakeup.
             auto& counter = isHighPrio ? m_seqHighPrio : m_seqOrdered;
-            counter.store(entry.seq);
+            counter.store(entry.seq, std::memory_order_seq_cst);
 
-            m_condOnSync.notify_all();
+            if (unlikely(m_syncWaiters.load(std::memory_order_seq_cst) != 0u)) {
+              std::lock_guard lock(m_counterMutex);
+              m_condOnSync.notify_all();
+            }
           }
 
           // Immediately free the chunk to release

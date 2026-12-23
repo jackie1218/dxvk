@@ -29,7 +29,7 @@ namespace dxvk {
     void STDMETHODCALLTYPE GetDesc(
             D3D11_SAMPLER_DESC* pDesc) final;
     
-    Rc<DxvkSampler> GetDXVKSampler() const {
+    const Rc<DxvkSampler>& GetDXVKSampler() const {
       return m_sampler;
     }
 
@@ -49,8 +49,6 @@ namespace dxvk {
     D3D11_SAMPLER_DESC m_desc;
     Rc<DxvkSampler>    m_sampler;
     D3D10SamplerState  m_d3d10;
-
-    std::atomic<uint32_t> m_refCount = { 0u };
 
     D3DDestructionNotifier m_destructionNotifier;
 

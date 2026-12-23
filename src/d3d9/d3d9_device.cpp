@@ -1947,7 +1947,6 @@ namespace dxvk {
       return D3D_OK;
 
     D3D9DeviceLock lock = LockDevice();
-    BindFramebuffer();
 
     // D3DCLEAR_ZBUFFER and D3DCLEAR_STENCIL are invalid flags
     // if there is no currently bound DS (which can be the autoDS)
@@ -2088,6 +2087,9 @@ namespace dxvk {
       return D3D_OK;
     }
 
+    if (unlikely(m_dirty.test(D3D9DeviceDirtyFlag::Framebuffer)))
+      BindFramebuffer();
+
     if (!Count) {
       // Clear our viewport & scissor minified region in this rendertarget.
       ClearViewRect(alignment, offset, extent);
@@ -2144,10 +2146,21 @@ namespace dxvk {
 
     m_state.transforms[idx] = m_state.transforms[idx] * ConvertMatrix(pMatrix);
 
-    m_dirty.set(D3D9DeviceDirtyFlag::FFVertexData);
+    if (idx <= GetTransformIndex(D3DTS_WORLD))
+      m_dirty.set(D3D9DeviceDirtyFlag::FFVertexData);
 
-    if (idx == GetTransformIndex(D3DTS_VIEW) || idx >= GetTransformIndex(D3DTS_WORLD))
+    if (idx == GetTransformIndex(D3DTS_VIEW)) {
+      m_dirty.set(D3D9DeviceDirtyFlag::FFVertexBlend,
+                  D3D9DeviceDirtyFlag::FFInverseView,
+                  D3D9DeviceDirtyFlag::FFLights);
+    } else if (idx >= GetTransformIndex(D3DTS_WORLD)) {
       m_dirty.set(D3D9DeviceDirtyFlag::FFVertexBlend);
+    }
+
+    if (idx == GetTransformIndex(D3DTS_PROJECTION)
+     && !UseProgrammableVS()
+     && m_state.renderStates[D3DRS_FOGENABLE])
+      m_dirty.set(D3D9DeviceDirtyFlag::Fog);
 
     return D3D_OK;
   }
@@ -2164,6 +2177,11 @@ namespace dxvk {
     if (unlikely(ShouldRecord()))
       return m_recorder->SetViewport(pViewport);
 
+    return SetViewportInternal(pViewport);
+  }
+
+
+  HRESULT D3D9DeviceEx::SetViewportInternal(const D3DVIEWPORT9* pViewport) {
     if (m_state.viewport == *pViewport)
       return D3D_OK;
 
@@ -2202,6 +2220,14 @@ namespace dxvk {
     if (unlikely(ShouldRecord()))
       return m_recorder->SetMaterial(pMaterial);
 
+    return SetMaterialInternal(pMaterial);
+  }
+
+
+  HRESULT D3D9DeviceEx::SetMaterialInternal(const D3DMATERIAL9* pMaterial) {
+    if (std::memcmp(&m_state.material, pMaterial, sizeof(D3DMATERIAL9)) == 0)
+      return D3D_OK;
+
     m_state.material = *pMaterial;
     m_dirty.set(D3D9DeviceDirtyFlag::FFVertexData);
 
@@ -2232,15 +2258,23 @@ namespace dxvk {
       return D3D_OK;
     }
 
+    return SetLightInternal(Index, pLight);
+  }
+
+
+  HRESULT D3D9DeviceEx::SetLightInternal(DWORD Index, const D3DLIGHT9* pLight) {
     if (Index >= m_state.lights.size())
       m_state.lights.resize(Index + 1);
 
     auto& light = m_state.lights[Index];
+    if (light.isValid && std::memcmp(&light.light, pLight, sizeof(D3DLIGHT9)) == 0)
+      return D3D_OK;
+
     light.isValid = true;
     light.light = *pLight;
 
     if (light.isEnabled)
-      m_dirty.set(D3D9DeviceDirtyFlag::FFVertexData);
+      m_dirty.set(D3D9DeviceDirtyFlag::FFVertexData, D3D9DeviceDirtyFlag::FFLights);
 
     return D3D_OK;
   }
@@ -2273,6 +2307,11 @@ namespace dxvk {
       return D3D_OK;
     }
 
+    return LightEnableInternal(Index, Enable);
+  }
+
+
+  HRESULT D3D9DeviceEx::LightEnableInternal(DWORD Index, BOOL Enable) {
     if (unlikely(Index >= m_state.lights.size()))
       m_state.lights.resize(Index + 1);
 
@@ -2284,7 +2323,16 @@ namespace dxvk {
     light.isValid = true;
     light.isEnabled = bool(Enable);
 
-    m_dirty.set(D3D9DeviceDirtyFlag::FFVertexData);
+    auto it = std::lower_bound(m_enabledLights.begin(), m_enabledLights.end(), Index);
+    if (Enable) {
+      if (it == m_enabledLights.end() || *it != Index)
+        m_enabledLights.insert(it, Index);
+    } else {
+      if (it != m_enabledLights.end() && *it == Index)
+        m_enabledLights.erase(it);
+    }
+
+    m_dirty.set(D3D9DeviceDirtyFlag::FFVertexData, D3D9DeviceDirtyFlag::FFLights);
     return D3D_OK;
   }
 
@@ -2321,6 +2369,11 @@ namespace dxvk {
     if (unlikely(ShouldRecord()))
       return m_recorder->SetClipPlane(Index, pPlane);
 
+    return SetClipPlaneInternal(Index, pPlane);
+  }
+
+
+  HRESULT D3D9DeviceEx::SetClipPlaneInternal(DWORD Index, const float* pPlane) {
     bool dirty = false;
 
     for (uint32_t i = 0; i < 4; i++) {
@@ -2366,6 +2419,11 @@ namespace dxvk {
     if (unlikely(ShouldRecord()))
       return m_recorder->SetRenderState(State, Value);
 
+    return SetRenderStateInternal(State, Value);
+  }
+
+
+  HRESULT D3D9DeviceEx::SetRenderStateInternal(D3DRENDERSTATETYPE State, DWORD Value) {
     auto& states         = m_state.renderStates;
     const DWORD oldValue = states[State];
 
@@ -3003,6 +3061,11 @@ namespace dxvk {
     if (unlikely(ShouldRecord()))
       return m_recorder->SetScissorRect(pRect);
 
+    return SetScissorRectInternal(pRect);
+  }
+
+
+  HRESULT D3D9DeviceEx::SetScissorRectInternal(const RECT* pRect) {
     if (m_state.scissorRect == *pRect)
       return D3D_OK;
 
@@ -3077,19 +3140,21 @@ namespace dxvk {
       return D3D_OK;
 
     bool dynamicSysmemVBOs = false;
+    uint32_t vertexCount   = GetVertexCount(PrimitiveType, PrimitiveCount);
 
-    uint32_t firstIndex     = 0;
-    int32_t baseVertexIndex = 0;
-    uint32_t vertexCount    = GetVertexCount(PrimitiveType, PrimitiveCount);
+    if (unlikely(m_vbSlotTracking.uploadPerDraw)) {
+      uint32_t firstIndex     = 0;
+      int32_t baseVertexIndex = 0;
 
-    UploadPerDrawData(StartVertex, vertexCount, firstIndex, 0,
-      baseVertexIndex, &dynamicSysmemVBOs, nullptr);
+      UploadPerDrawData(StartVertex, vertexCount, firstIndex, 0,
+        baseVertexIndex, &dynamicSysmemVBOs, nullptr);
+    }
 
     PrepareDraw(PrimitiveType, !dynamicSysmemVBOs, false);
 
     // Tests on Windows show that D3D9 does not do non-indexed instanced draws.
     VkDrawIndirectCommand draw = {};
-    draw.vertexCount = GetVertexCount(PrimitiveType, PrimitiveCount);
+    draw.vertexCount = vertexCount;
     draw.instanceCount = 1u;
     draw.firstVertex = StartVertex;
 
@@ -3133,8 +3198,10 @@ namespace dxvk {
 
     uint32_t indexCount = GetVertexCount(PrimitiveType, PrimitiveCount);
 
-    UploadPerDrawData(MinVertexIndex, NumVertices, StartIndex, indexCount,
-      BaseVertexIndex, &dynamicSysmemVBOs, &dynamicSysmemIBO);
+    if (unlikely(m_vbSlotTracking.uploadPerDraw || m_ibUploadPerDraw)) {
+      UploadPerDrawData(MinVertexIndex, NumVertices, StartIndex, indexCount,
+        BaseVertexIndex, &dynamicSysmemVBOs, &dynamicSysmemIBO);
+    }
 
     PrepareDraw(PrimitiveType, !dynamicSysmemVBOs, !dynamicSysmemIBO);
 
@@ -3292,6 +3359,7 @@ namespace dxvk {
     m_state.vertexBuffers[0].stride       = 0;
 
     m_state.indices = nullptr;
+    m_ibUploadPerDraw = false;
     return D3D_OK;
   }
 
@@ -3332,18 +3400,20 @@ namespace dxvk {
     D3D9CommonBuffer* dst  = static_cast<D3D9VertexBuffer*>(pDestBuffer)->GetCommonBuffer();
     D3D9VertexDecl*   decl = static_cast<D3D9VertexDecl*>  (pVertexDecl);
 
-    bool dynamicSysmemVBOs;
-    uint32_t firstIndex     = 0;
-    int32_t baseVertexIndex = 0;
-    UploadPerDrawData(
-      SrcStartIndex,
-      VertexCount,
-      firstIndex,
-      0,
-      baseVertexIndex,
-      &dynamicSysmemVBOs,
-      nullptr
-    );
+    bool dynamicSysmemVBOs = false;
+    if (unlikely(m_vbSlotTracking.uploadPerDraw)) {
+      uint32_t firstIndex     = 0;
+      int32_t baseVertexIndex = 0;
+      UploadPerDrawData(
+        SrcStartIndex,
+        VertexCount,
+        firstIndex,
+        0,
+        baseVertexIndex,
+        &dynamicSysmemVBOs,
+        nullptr
+      );
+    }
 
     PrepareDraw(D3DPT_FORCE_DWORD, !dynamicSysmemVBOs, false);
 
@@ -3481,8 +3551,16 @@ namespace dxvk {
     if (unlikely(ShouldRecord()))
       return m_recorder->SetVertexDeclaration(decl);
 
+    return SetVertexDeclarationInternal(decl);
+  }
+
+
+  HRESULT D3D9DeviceEx::SetVertexDeclarationInternal(D3D9VertexDecl* decl) {
     if (decl == m_state.vertexDecl.ptr())
       return D3D_OK;
+
+    const bool oldHasPositionT = m_state.vertexDecl != nullptr && m_state.vertexDecl->TestFlag(D3D9VertexDeclFlag::HasPositionT);
+    const bool newHasPositionT = decl != nullptr && decl->TestFlag(D3D9VertexDeclFlag::HasPositionT);
 
     bool dirtyFFShader = decl == nullptr || m_state.vertexDecl == nullptr;
     if (!dirtyFFShader)
@@ -3507,7 +3585,12 @@ namespace dxvk {
       }
     }
 
-    m_dirty.set(D3D9DeviceDirtyFlag::InputLayout, D3D9DeviceDirtyFlag::Fog);
+    m_dirty.set(D3D9DeviceDirtyFlag::InputLayout);
+
+    if ((oldHasPositionT != newHasPositionT || usesProgrammableVS != wasUsingProgrammableVS)
+     && m_state.renderStates[D3DRS_FOGENABLE])
+      m_dirty.set(D3D9DeviceDirtyFlag::Fog);
+
     return D3D_OK;
   }
 
@@ -3535,6 +3618,12 @@ namespace dxvk {
     if (FVF == 0)
       return D3D_OK;
 
+    if (likely(!ShouldRecord())
+     && m_state.vertexDecl != nullptr
+     && m_state.vertexDecl->TestFlag(D3D9VertexDeclFlag::IsFvf)
+     && m_state.vertexDecl->GetFVF() == FVF)
+      return D3D_OK;
+
     D3D9VertexDecl* decl = nullptr;
 
     auto iter = m_fvfTable.find(FVF);
@@ -3546,7 +3635,10 @@ namespace dxvk {
     else
       decl = iter->second.ptr();
 
-    return this->SetVertexDeclaration(decl);
+    if (unlikely(ShouldRecord()))
+      return m_recorder->SetVertexDeclaration(decl);
+
+    return this->SetVertexDeclarationInternal(decl);
   }
 
 
@@ -3600,6 +3692,11 @@ namespace dxvk {
     if (unlikely(ShouldRecord()))
       return m_recorder->SetVertexShader(shader);
 
+    return SetVertexShaderInternal(shader);
+  }
+
+
+  HRESULT D3D9DeviceEx::SetVertexShaderInternal(D3D9VertexShader* shader) {
     if (shader == m_state.vertexShader.ptr())
       return D3D_OK;
 
@@ -3610,24 +3707,48 @@ namespace dxvk {
     auto newLayout = newShader ? newShader->GetConstantLayout() : nullptr;
 
     auto& vsConstants = m_consts[uint32_t(D3D9ShaderType::VertexShader)];
-    vsConstants.dirty |= oldLayout != newLayout;
-    vsConstants.shaderConstantsInfo = newShader ? newShader->GetConstantsInfo() : D3D9ShaderConstantsInfo();
+    if (oldLayout != newLayout)
+      vsConstants.dirtyMask = D3D9ConstantDirtyAll;
+    vsConstants.shaderConstantsInfo = newShader
+      ? &newShader->GetConstantsInfo()
+      : &D3D9ConstantSets::EmptyConstantsInfo;
 
     const bool wasUsingProgrammableVS = UseProgrammableVS();
+    const bool usesProgrammableVS = shader != nullptr
+      && m_state.vertexDecl != nullptr
+      && !m_state.vertexDecl->TestFlag(D3D9VertexDeclFlag::HasPositionT);
+
+    // Compare input signatures before releasing oldShader via m_state.vertexShader assignment.
+    const auto& oldIsgn = wasUsingProgrammableVS
+      ? oldShader->GetInputSignature()
+      : GetFixedFunctionIsgn();
+    const auto& newIsgn = usesProgrammableVS
+      ? newShader->GetInputSignature()
+      : GetFixedFunctionIsgn();
+
+    const bool inputLayoutChanged = std::memcmp(&oldIsgn, &newIsgn, sizeof(D3D9InputSignature)) != 0;
+
+    const uint32_t oldSamplerMask = oldShader ? oldShader->GetShaderMask().samplerMask : 0u;
+    const uint32_t newSamplerMask = newShader ? newShader->GetShaderMask().samplerMask : 0u;
 
     m_state.vertexShader = shader;
 
-    const bool usesProgrammableVS = UseProgrammableVS();
-
     if (usesProgrammableVS) {
-      BindShader<D3D9ShaderType::VertexShader>(GetCommonShader(shader));
+      BindShader<D3D9ShaderType::VertexShader>(newShader);
     } else if (wasUsingProgrammableVS) {
       m_dirty.set(D3D9DeviceDirtyFlag::FFVertexData);
       BindFFUbershader<D3D9ShaderType::VertexShader>();
     }
 
-    m_dirty.set(D3D9DeviceDirtyFlag::InputLayout,
-                D3D9DeviceDirtyFlag::Fog);
+    if (inputLayoutChanged)
+      m_dirty.set(D3D9DeviceDirtyFlag::InputLayout);
+
+    if (usesProgrammableVS != wasUsingProgrammableVS && m_state.renderStates[D3DRS_FOGENABLE])
+      m_dirty.set(D3D9DeviceDirtyFlag::Fog);
+
+    if (oldSamplerMask != newSamplerMask)
+      m_dirty.set(D3D9DeviceDirtyFlag::SamplerSpecData);
+
     return D3D_OK;
   }
 
@@ -3652,6 +3773,17 @@ namespace dxvk {
           UINT   Vector4fCount) {
     D3D9DeviceLock lock = LockDevice();
 
+    return SetVertexShaderConstantFInternal(
+      StartRegister,
+      pConstantData,
+      Vector4fCount);
+  }
+
+
+  HRESULT D3D9DeviceEx::SetVertexShaderConstantFInternal(
+          UINT   StartRegister,
+    const float* pConstantData,
+          UINT   Vector4fCount) {
     return SetShaderConstants<
       D3D9ShaderType::VertexShader,
       D3D9ConstantType::Float>(
@@ -3682,6 +3814,17 @@ namespace dxvk {
           UINT Vector4iCount) {
     D3D9DeviceLock lock = LockDevice();
 
+    return SetVertexShaderConstantIInternal(
+      StartRegister,
+      pConstantData,
+      Vector4iCount);
+  }
+
+
+  HRESULT D3D9DeviceEx::SetVertexShaderConstantIInternal(
+          UINT StartRegister,
+    const int* pConstantData,
+          UINT Vector4iCount) {
     return SetShaderConstants<
       D3D9ShaderType::VertexShader,
       D3D9ConstantType::Int>(
@@ -3753,6 +3896,15 @@ namespace dxvk {
         StreamNumber, buffer, OffsetInBytes, Stride);
     }
 
+    return SetStreamSourceInternal(StreamNumber, buffer, OffsetInBytes, Stride);
+  }
+
+
+  HRESULT D3D9DeviceEx::SetStreamSourceInternal(
+          UINT              StreamNumber,
+          D3D9VertexBuffer* buffer,
+          UINT              OffsetInBytes,
+          UINT              Stride) {
     auto& vbo = m_state.vertexBuffers[StreamNumber];
 
     if (vbo.vertexBuffer != buffer) {
@@ -3851,6 +4003,11 @@ namespace dxvk {
     if (unlikely(ShouldRecord()))
       return m_recorder->SetStreamSourceFreq(StreamNumber, Setting);
 
+    return SetStreamSourceFreqInternal(StreamNumber, Setting);
+  }
+
+
+  HRESULT D3D9DeviceEx::SetStreamSourceFreqInternal(UINT StreamNumber, UINT Setting) {
     UINT oldSetting = m_state.streamFreq[StreamNumber];
 
     if (oldSetting == Setting)
@@ -3858,7 +4015,7 @@ namespace dxvk {
 
     m_state.streamFreq[StreamNumber] = Setting;
 
-    if (instanced)
+    if (Setting & D3DSTREAMSOURCE_INSTANCEDATA)
       m_vbSlotTracking.instanced |=   1u << StreamNumber;
     else
       m_vbSlotTracking.instanced &= ~(1u << StreamNumber);
@@ -3895,6 +4052,11 @@ namespace dxvk {
     if (unlikely(ShouldRecord()))
       return m_recorder->SetIndices(buffer);
 
+    return SetIndicesInternal(buffer);
+  }
+
+
+  HRESULT D3D9DeviceEx::SetIndicesInternal(D3D9IndexBuffer* buffer) {
     if (buffer == m_state.indices.ptr())
       return D3D_OK;
 
@@ -3903,8 +4065,13 @@ namespace dxvk {
     // Don't unbind the buffer if the game sets a nullptr here.
     // Operation Flashpoint Red River breaks if we do that.
     // EndScene will clean it up if necessary.
-    if (buffer != nullptr)
+    if (buffer != nullptr) {
+      const D3D9CommonBuffer* commonBuffer = GetCommonBuffer(buffer);
+      m_ibUploadPerDraw = commonBuffer->DoPerDrawUpload() || CanOnlySWVP();
       BindIndices();
+    } else {
+      m_ibUploadPerDraw = false;
+    }
 
     return D3D_OK;
   }
@@ -3958,6 +4125,11 @@ namespace dxvk {
     if (unlikely(ShouldRecord()))
       return m_recorder->SetPixelShader(shader);
 
+    return SetPixelShaderInternal(shader);
+  }
+
+
+  HRESULT D3D9DeviceEx::SetPixelShaderInternal(D3D9PixelShader* shader) {
     if (shader == m_state.pixelShader.ptr())
       return D3D_OK;
 
@@ -3968,12 +4140,19 @@ namespace dxvk {
     auto newLayout = newShader ? newShader->GetConstantLayout() : nullptr;
 
     auto& psConstants = m_consts[uint32_t(D3D9ShaderType::PixelShader)];
-    psConstants.dirty |= oldLayout != newLayout;
-    psConstants.shaderConstantsInfo = newShader ? newShader->GetConstantsInfo() : D3D9ShaderConstantsInfo();
+    if (oldLayout != newLayout)
+      psConstants.dirtyMask = D3D9ConstantDirtyAll;
+    psConstants.shaderConstantsInfo = newShader
+      ? &newShader->GetConstantsInfo()
+      : &D3D9ConstantSets::EmptyConstantsInfo;
 
     const D3D9ShaderMasks oldShaderMasks = PSShaderMasks();
     m_state.pixelShader = shader;
     const D3D9ShaderMasks newShaderMasks = PSShaderMasks();
+
+    if (oldShaderMasks.samplerMask != newShaderMasks.samplerMask
+     || (oldShader == nullptr) != (newShader == nullptr))
+      m_dirty.set(D3D9DeviceDirtyFlag::SamplerSpecData);
 
     if (shader != nullptr) {
       BindShader<D3D9ShaderType::PixelShader>(newShader);
@@ -4025,6 +4204,17 @@ namespace dxvk {
     UINT   Vector4fCount) {
     D3D9DeviceLock lock = LockDevice();
 
+    return SetPixelShaderConstantFInternal(
+      StartRegister,
+      pConstantData,
+      Vector4fCount);
+  }
+
+
+  HRESULT D3D9DeviceEx::SetPixelShaderConstantFInternal(
+    UINT   StartRegister,
+    const float* pConstantData,
+    UINT   Vector4fCount) {
     return SetShaderConstants <
       D3D9ShaderType::PixelShader,
       D3D9ConstantType::Float>(
@@ -4055,6 +4245,17 @@ namespace dxvk {
     UINT Vector4iCount) {
     D3D9DeviceLock lock = LockDevice();
 
+    return SetPixelShaderConstantIInternal(
+      StartRegister,
+      pConstantData,
+      Vector4iCount);
+  }
+
+
+  HRESULT D3D9DeviceEx::SetPixelShaderConstantIInternal(
+    UINT StartRegister,
+    const int* pConstantData,
+    UINT Vector4iCount) {
     return SetShaderConstants<
       D3D9ShaderType::PixelShader,
       D3D9ConstantType::Int>(
@@ -4608,6 +4809,14 @@ namespace dxvk {
     if (unlikely(ShouldRecord()))
       return m_recorder->SetStateSamplerState(StateSampler, Type, Value);
 
+    return SetStateSamplerStateInternal(StateSampler, Type, Value);
+  }
+
+
+  HRESULT D3D9DeviceEx::SetStateSamplerStateInternal(
+    DWORD               StateSampler,
+    D3DSAMPLERSTATETYPE Type,
+    DWORD               Value) {
     auto& state = m_state.samplerStates;
 
     if (state[StateSampler][Type] == Value)
@@ -4617,10 +4826,37 @@ namespace dxvk {
 
     const uint32_t samplerBit = 1u << StateSampler;
 
-    m_textureSlotTracking.samplerStateDirty |= samplerBit;
+    switch (Type) {
+      case D3DSAMP_ADDRESSU:
+      case D3DSAMP_ADDRESSV:
+      case D3DSAMP_ADDRESSW:
+      case D3DSAMP_MAGFILTER:
+      case D3DSAMP_MINFILTER:
+      case D3DSAMP_MIPFILTER:
+      case D3DSAMP_MIPMAPLODBIAS:
+      case D3DSAMP_MAXMIPLEVEL:
+      case D3DSAMP_MAXANISOTROPY:
+        m_textureSlotTracking.samplerStateDirty |= samplerBit;
+        break;
 
-    if (Type == D3DSAMP_SRGBTEXTURE && (m_textureSlotTracking.bound & samplerBit))
-      m_textureSlotTracking.textureDirty |= samplerBit;
+      case D3DSAMP_BORDERCOLOR:
+        if (SamplerUsesBorderColor(StateSampler))
+          m_textureSlotTracking.samplerStateDirty |= samplerBit;
+        break;
+
+      case D3DSAMP_SRGBTEXTURE:
+        if (m_textureSlotTracking.bound & samplerBit) {
+          m_textureSlotTracking.textureDirty |= samplerBit;
+          if (SamplerUsesBorderColor(StateSampler))
+            m_textureSlotTracking.samplerStateDirty |= samplerBit;
+        }
+        break;
+
+      case D3DSAMP_ELEMENTINDEX:
+      case D3DSAMP_DMAPOFFSET:
+      default:
+        break;
+    }
 
     constexpr DWORD Fetch4Enabled  = MAKEFOURCC('G', 'E', 'T', '4');
     constexpr DWORD Fetch4Disabled = MAKEFOURCC('G', 'E', 'T', '1');
@@ -4647,6 +4883,11 @@ namespace dxvk {
     if (unlikely(ShouldRecord()))
       return m_recorder->SetStateTexture(StateSampler, pTexture);
 
+    return SetStateTextureInternal(StateSampler, pTexture);
+  }
+
+
+  HRESULT D3D9DeviceEx::SetStateTextureInternal(DWORD StateSampler, IDirect3DBaseTexture9* pTexture) {
     if (m_state.textures[StateSampler] == pTexture)
       return D3D_OK;
 
@@ -4706,15 +4947,32 @@ namespace dxvk {
     if (unlikely(ShouldRecord()))
       return m_recorder->SetStateTransform(idx, pMatrix);
 
-    m_state.transforms[idx] = ConvertMatrix(pMatrix);
+    return SetStateTransformInternal(idx, pMatrix);
+  }
 
-    m_dirty.set(D3D9DeviceDirtyFlag::FFVertexData);
 
-    if (idx == GetTransformIndex(D3DTS_VIEW)
-     || idx >= GetTransformIndex(D3DTS_WORLD))
+  HRESULT D3D9DeviceEx::SetStateTransformInternal(uint32_t idx, const D3DMATRIX* pMatrix) {
+    const Matrix4 mat = ConvertMatrix(pMatrix);
+
+    if (std::memcmp(&m_state.transforms[idx], &mat, sizeof(Matrix4)) == 0)
+      return D3D_OK;
+
+    m_state.transforms[idx] = mat;
+
+    if (idx <= GetTransformIndex(D3DTS_WORLD))
+      m_dirty.set(D3D9DeviceDirtyFlag::FFVertexData);
+
+    if (idx == GetTransformIndex(D3DTS_VIEW)) {
+      m_dirty.set(D3D9DeviceDirtyFlag::FFVertexBlend,
+                  D3D9DeviceDirtyFlag::FFInverseView,
+                  D3D9DeviceDirtyFlag::FFLights);
+    } else if (idx >= GetTransformIndex(D3DTS_WORLD)) {
       m_dirty.set(D3D9DeviceDirtyFlag::FFVertexBlend);
+    }
 
-    if (idx == GetTransformIndex(D3DTS_PROJECTION))
+    if (idx == GetTransformIndex(D3DTS_PROJECTION)
+     && !UseProgrammableVS()
+     && m_state.renderStates[D3DRS_FOGENABLE])
       m_dirty.set(D3D9DeviceDirtyFlag::Fog);
 
     return D3D_OK;
@@ -4736,6 +4994,14 @@ namespace dxvk {
     if (unlikely(ShouldRecord()))
       return m_recorder->SetStateTextureStageState(Stage, Type, Value);
 
+    return SetStateTextureStageStateInternal(Stage, Type, Value);
+  }
+
+
+  HRESULT D3D9DeviceEx::SetStateTextureStageStateInternal(
+          DWORD                      Stage,
+          D3D9TextureStageStateTypes Type,
+          DWORD                      Value) {
     if (likely(m_state.textureStages[Stage][Type] != Value)) {
       m_state.textureStages[Stage][Type] = Value;
 
@@ -4761,8 +5027,9 @@ namespace dxvk {
           if (Value & D3DTTFF_PROJECTED)
             m_textureSlotTracking.projected |= 1 << Stage;
 
-          m_dirty.set(D3D9DeviceDirtyFlag::FFVertexData);
-          m_dirty.set(D3D9DeviceDirtyFlag::FFPixelShader);
+          m_dirty.set(D3D9DeviceDirtyFlag::FFVertexData,
+                      D3D9DeviceDirtyFlag::FFPixelShader,
+                      D3D9DeviceDirtyFlag::SamplerSpecData);
           break;
 
         case DXVK_TSS_BUMPENVMAT00:
@@ -5526,20 +5793,24 @@ namespace dxvk {
     uint32_t size   = respectUserBounds ? std::min(SizeToLock, desc.Size - offset) : desc.Size;
     D3D9Range lockRange = D3D9Range(offset, offset + size);
 
-    bool updateDirtyRange = (desc.Pool == D3DPOOL_DEFAULT || !(Flags & D3DLOCK_NO_DIRTY_UPDATE)) && !(Flags & D3DLOCK_READONLY);
+    const bool directMapping = pResource->GetMapMode() == D3D9_COMMON_BUFFER_MAP_MODE_DIRECT;
+    const bool needsReadback = pResource->NeedsReadback();
+
+    bool updateDirtyRange = !directMapping
+                         && (desc.Pool == D3DPOOL_DEFAULT || !(Flags & D3DLOCK_NO_DIRTY_UPDATE))
+                         && !(Flags & D3DLOCK_READONLY);
     if (updateDirtyRange) {
       pResource->DirtyRange().Conjoin(lockRange);
 
-      for (uint32_t i : bit::BitMask(static_cast<uint32_t>(m_vbSlotTracking.bound))) {
-        auto commonBuffer = GetCommonBuffer(m_state.vertexBuffers[i].vertexBuffer);
-        if (commonBuffer == pResource) {
-          m_vbSlotTracking.needsUpload |= 1 << i;
+      if (desc.Type == D3DRTYPE_VERTEXBUFFER && pResource->NeedsUpload()) {
+        for (uint32_t i : bit::BitMask(static_cast<uint32_t>(m_vbSlotTracking.bound))) {
+          auto commonBuffer = GetCommonBuffer(m_state.vertexBuffers[i].vertexBuffer);
+          if (commonBuffer == pResource) {
+            m_vbSlotTracking.needsUpload |= 1 << i;
+          }
         }
       }
     }
-
-    const bool directMapping = pResource->GetMapMode() == D3D9_COMMON_BUFFER_MAP_MODE_DIRECT;
-    const bool needsReadback = pResource->NeedsReadback();
 
     uint8_t* data = nullptr;
 
@@ -5578,7 +5849,6 @@ namespace dxvk {
       const bool readOnly = Flags & D3DLOCK_READONLY;
       // NOOVERWRITE promises that they will not write in a currently used area.
       const bool noOverwrite = Flags & D3DLOCK_NOOVERWRITE;
-      const bool directMapping = pResource->GetMapMode() == D3D9_COMMON_BUFFER_MAP_MODE_DIRECT;
 
       // If we're not directly mapped, we can rely on needsReadback to tell us if a sync is required.
       const bool skipWait = (!needsReadback && (readOnly || !directMapping)) || noOverwrite;
@@ -5691,10 +5961,9 @@ namespace dxvk {
           bool*                   pDynamicIBO
   ) {
     const uint32_t usedBuffersMask = (m_state.vertexDecl != nullptr ? m_state.vertexDecl->GetStreamMask() : ~0u) & static_cast<uint32_t>(m_vbSlotTracking.bound);
-    bool dynamicSysmemVBOs = usedBuffersMask == m_vbSlotTracking.uploadPerDraw;
+    bool dynamicSysmemVBOs = usedBuffersMask != 0 && usedBuffersMask == m_vbSlotTracking.uploadPerDraw;
 
-    D3D9CommonBuffer* ibo = GetCommonBuffer(m_state.indices);
-    bool dynamicSysmemIBO = NumIndices != 0 && ibo != nullptr && (ibo->DoPerDrawUpload() || CanOnlySWVP());
+    bool dynamicSysmemIBO = NumIndices != 0 && m_ibUploadPerDraw;
 
     *pDynamicVBOs = dynamicSysmemVBOs;
 
@@ -6020,7 +6289,7 @@ namespace dxvk {
   void D3D9DeviceEx::UpdateShaderConstants() {
     auto& constants = m_consts[uint32_t(ShaderType)];
 
-    if (!constants.dirty)
+    if (!constants.dirtyMask)
       return;
 
     auto shader = ShaderType == D3D9ShaderType::VertexShader
@@ -6054,7 +6323,7 @@ namespace dxvk {
     }
 
     // Set up and perform the actual data copy
-    if (staticSize) {
+    if (staticSize && (constants.dirtyMask & D3D9ConstantDirtyStatic)) {
       D3D9ConstantBufferCopyArgs copyArgs = {};
       copyArgs.flushNan = m_d3d9Options.d3d9FloatEmulation == D3D9FloatEmulation::Enabled;
 
@@ -6093,7 +6362,7 @@ namespace dxvk {
       layout->copyConstantData(copyArgs);
     }
 
-    if (dynamicSize) {
+    if (dynamicSize && (constants.dirtyMask & D3D9ConstantDirtyDynamic)) {
       D3D9ConstantBufferCopyArgs copyArgs = {};
       copyArgs.floatConstantCount = dynamicFloatCount;
       copyArgs.flushNan = m_d3d9Options.d3d9FloatEmulation == D3D9FloatEmulation::Enabled;
@@ -6120,7 +6389,7 @@ namespace dxvk {
       }
     }
 
-    constants.dirty = false;
+    constants.dirtyMask = 0u;
   }
 
 
@@ -6271,6 +6540,8 @@ namespace dxvk {
       if (unlikely(m_textureSlotTracking.fetch4 & bit))
         UpdateActiveFetch4(index);
     }
+
+    m_dirty.set(D3D9DeviceDirtyFlag::SamplerSpecData);
 
     if (unlikely(combinedUsage & D3DUSAGE_RENDERTARGET)) {
       UpdateActiveHazardsRT(bit);
@@ -6473,6 +6744,8 @@ namespace dxvk {
         m_textureSlotTracking.fetch4 |= samplerBit;
       else
         m_textureSlotTracking.fetch4 &= ~samplerBit;
+
+      m_dirty.set(D3D9DeviceDirtyFlag::SamplerSpecData);
     }
   }
 
@@ -6629,15 +6902,27 @@ namespace dxvk {
       float fogDensity = bit::cast<float>(rs[D3DRS_FOGDENSITY]);
       float fogEnd   = bit::cast<float>(rs[D3DRS_FOGEND]);
       float fogStart = bit::cast<float>(rs[D3DRS_FOGSTART]);
+      float fogDistanceScale = (fogEnd != fogStart) ? 1.0f / (fogEnd - fogStart) : std::numeric_limits<float>::max();
 
-      m_pushData.shared.fogColor[0] = uint8_t(fogColor >>  0u);
-      m_pushData.shared.fogColor[1] = uint8_t(fogColor >>  8u);
-      m_pushData.shared.fogColor[2] = uint8_t(fogColor >> 16u);
-      m_pushData.shared.fogDensity = fogDensity;
-      m_pushData.shared.fogDistanceEnd = fogEnd;
-      m_pushData.shared.fogDistanceScale = (fogEnd != fogStart) ? 1.0f / (fogEnd - fogStart) : std::numeric_limits<float>::max();
+      uint8_t fogR = uint8_t(fogColor >>  0u);
+      uint8_t fogG = uint8_t(fogColor >>  8u);
+      uint8_t fogB = uint8_t(fogColor >> 16u);
 
-      m_dirty.set(D3D9DeviceDirtyFlag::PushDataShared);
+      if (m_pushData.shared.fogColor[0] != fogR
+       || m_pushData.shared.fogColor[1] != fogG
+       || m_pushData.shared.fogColor[2] != fogB
+       || std::memcmp(&m_pushData.shared.fogDensity, &fogDensity, sizeof(float)) != 0
+       || std::memcmp(&m_pushData.shared.fogDistanceEnd, &fogEnd, sizeof(float)) != 0
+       || std::memcmp(&m_pushData.shared.fogDistanceScale, &fogDistanceScale, sizeof(float)) != 0) {
+        m_pushData.shared.fogColor[0] = fogR;
+        m_pushData.shared.fogColor[1] = fogG;
+        m_pushData.shared.fogColor[2] = fogB;
+        m_pushData.shared.fogDensity = fogDensity;
+        m_pushData.shared.fogDistanceEnd = fogEnd;
+        m_pushData.shared.fogDistanceScale = fogDistanceScale;
+
+        m_dirty.set(D3D9DeviceDirtyFlag::PushDataShared);
+      }
     }
   }
 
@@ -7359,7 +7644,7 @@ namespace dxvk {
     if (unlikely(m_textureSlotTracking.unresolvableHazardRT != 0 || m_textureSlotTracking.unresolvableHazardDS != 0))
       EmitFeedbackLoopBarriers();
 
-    if (likely(UploadVBOs)) {
+    if (likely(UploadVBOs) && unlikely(m_vbSlotTracking.needsUpload)) {
       const uint32_t usedBuffersMask = m_state.vertexDecl != nullptr ? m_state.vertexDecl->GetStreamMask() : ~0u;
       const uint32_t buffersToUpload = m_vbSlotTracking.needsUpload & usedBuffersMask;
       for (uint32_t bufferIdx : bit::BitMask(buffersToUpload)) {
@@ -7430,7 +7715,7 @@ namespace dxvk {
 
       if (likely(!CanSWVP())) {
         uint32_t boolConstants = m_state.vsConsts->bConsts[0]
-          & m_consts[uint32_t(D3D9ShaderType::VertexShader)].shaderConstantsInfo.boolMask;
+          & m_consts[uint32_t(D3D9ShaderType::VertexShader)].shaderConstantsInfo->boolMask;
 
         if (m_specData.setVsBoolConstants(boolConstants))
           m_dirty.set(D3D9DeviceDirtyFlag::SpecializationEntries);
@@ -7446,25 +7731,29 @@ namespace dxvk {
       UpdateShaderConstants<D3D9ShaderType::PixelShader>();
 
       uint32_t boolConstants = m_state.psConsts->bConsts[0]
-        & m_consts[uint32_t(D3D9ShaderType::PixelShader)].shaderConstantsInfo.boolMask;
+        & m_consts[uint32_t(D3D9ShaderType::PixelShader)].shaderConstantsInfo->boolMask;
 
       if (m_specData.setPsBoolConstants(boolConstants))
         m_dirty.set(D3D9DeviceDirtyFlag::SpecializationEntries);
     }
 
-    uint32_t nullOrUnusedMask = ~usedSamplerMask | ~usedTextureMask;
-    uint32_t depthTextureMask = m_textureSlotTracking.depth;
-    uint32_t drefClampMask = m_textureSlotTracking.drefClamp;
-    uint32_t fetch4TextureMask = UseProgrammablePS() ? m_textureSlotTracking.fetch4 : 0u;
+    if (unlikely(m_dirty.test(D3D9DeviceDirtyFlag::SamplerSpecData))) {
+      m_dirty.clr(D3D9DeviceDirtyFlag::SamplerSpecData);
 
-    bool specDirty = false;
-    specDirty |= m_specData.setSamplerProjectionMask(m_textureSlotTracking.projected & usedTextureMask);
-    specDirty |= m_specData.setPsSamplers(m_textureSlotTracking.textureType,
-      nullOrUnusedMask, fetch4TextureMask, depthTextureMask, drefClampMask);
-    specDirty |= m_specData.setVsSamplers(nullOrUnusedMask, depthTextureMask, drefClampMask);
+      uint32_t nullOrUnusedMask = ~usedSamplerMask | ~usedTextureMask;
+      uint32_t depthTextureMask = m_textureSlotTracking.depth;
+      uint32_t drefClampMask = m_textureSlotTracking.drefClamp;
+      uint32_t fetch4TextureMask = UseProgrammablePS() ? m_textureSlotTracking.fetch4 : 0u;
 
-    if (specDirty)
-      m_dirty.set(D3D9DeviceDirtyFlag::SpecializationEntries);
+      bool specDirty = false;
+      specDirty |= m_specData.setSamplerProjectionMask(m_textureSlotTracking.projected & usedTextureMask);
+      specDirty |= m_specData.setPsSamplers(m_textureSlotTracking.textureType,
+        nullOrUnusedMask, fetch4TextureMask, depthTextureMask, drefClampMask);
+      specDirty |= m_specData.setVsSamplers(nullOrUnusedMask, depthTextureMask, drefClampMask);
+
+      if (specDirty)
+        m_dirty.set(D3D9DeviceDirtyFlag::SpecializationEntries);
+    }
 
     if (unlikely(m_dirty.test(D3D9DeviceDirtyFlag::SharedPixelShaderData))) {
       m_dirty.clr(D3D9DeviceDirtyFlag::SharedPixelShaderData);
@@ -7847,10 +8136,20 @@ namespace dxvk {
 
 
   void D3D9DeviceEx::SetVertexBoolBitfield(uint32_t idx, uint32_t mask, uint32_t bits) {
-    m_state.vsConsts->bConsts[idx] &= ~mask;
-    m_state.vsConsts->bConsts[idx] |= bits & mask;
+    uint32_t oldVal = m_state.vsConsts->bConsts[idx];
+    uint32_t newVal = (oldVal & ~mask) | (bits & mask);
 
-    m_consts[uint32_t(D3D9ShaderType::VertexShader)].dirty |= CanSWVP();
+    if (oldVal != newVal) {
+      m_state.vsConsts->bConsts[idx] = newVal;
+
+      if (CanSWVP()) {
+        auto& constSet = m_consts[uint32_t(D3D9ShaderType::VertexShader)];
+        // SWVP bool constant layouts are padded to 4 dwords (128 bools), so shaders
+        // sharing the same constant buffer layout can read up to the aligned bound.
+        if (idx * 32u < align(constSet.shaderConstantsInfo->boolCount, 128u))
+          constSet.dirtyMask |= D3D9ConstantDirtyStatic;
+      }
+    }
   }
 
 
@@ -8068,28 +8367,55 @@ namespace dxvk {
     }
 
     // Only mark constants as dirty if any of the actual data has changed
-    bool anyConstantDirty = UpdateStateConstants<ShaderType, ConstantType, T>(
+    auto dirtyRange = UpdateStateConstants<ShaderType, ConstantType, T>(
       &m_state, StartRegister, pConstantData, Count);
 
-    if (unlikely(!anyConstantDirty))
+    if (unlikely(!dirtyRange))
       return D3D_OK;
 
-    D3D9ConstantSets& constSet = m_consts[uint32_t(ShaderType)];
+    const uint32_t dirtyStart = StartRegister + dirtyRange.first;
+    const uint32_t dirtyEnd   = StartRegister + dirtyRange.last;
 
-    if (ConstantType == D3D9ConstantType::Float) {
+    D3D9ConstantSets& constSet = m_consts[uint32_t(ShaderType)];
+    const D3D9ShaderConstantsInfo* info = constSet.shaderConstantsInfo;
+
+    if constexpr (ConstantType == D3D9ConstantType::Float) {
       // Check whether the constant range has any effect on the bound shader.
       // Also update the dynamic float count for vertex shaders, which is used
-      // to reduce the number of constants copied with dynamic indexing.q
-      constSet.dirty |= StartRegister < constSet.shaderConstantsInfo.floatCount;
+      // to reduce the number of constants copied with dynamic indexing.
+      if (dirtyStart < info->floatCount) {
+        if (info->floatsAccessedDynamically) {
+          constSet.dirtyMask |= ShaderType == D3D9ShaderType::VertexShader
+            ? D3D9ConstantDirtyDynamic
+            : D3D9ConstantDirtyStatic;
+        } else if (info->floatCount <= 256u || dirtyEnd <= 256u) {
+          if (info->testFloatRange(dirtyStart, std::min(dirtyEnd, 256u)))
+            constSet.dirtyMask |= D3D9ConstantDirtyStatic;
+        } else {
+          constSet.dirtyMask |= D3D9ConstantDirtyStatic;
+        }
+      }
 
-      if (ShaderType == D3D9ShaderType::VertexShader)
-        constSet.changedFloatCount = std::max(constSet.changedFloatCount, StartRegister + Count);
-    } else if (ConstantType == D3D9ConstantType::Int) {
+      if constexpr (ShaderType == D3D9ShaderType::VertexShader)
+        constSet.changedFloatCount = std::max(constSet.changedFloatCount, dirtyEnd);
+    } else if constexpr (ConstantType == D3D9ConstantType::Int) {
       // Same logic as above except we need to check against the used integer count.
-      constSet.dirty |= StartRegister < constSet.shaderConstantsInfo.intCount;
-    } else if (ConstantType == D3D9ConstantType::Bool && ShaderType == D3D9ShaderType::VertexShader) {
-      // Bool constants are only backed by memory for SWVP vertex shaders
-      constSet.dirty |= StartRegister < constSet.shaderConstantsInfo.boolCount && CanSWVP();
+      if (dirtyStart < info->intCount) {
+        if (info->intCount <= 16u || dirtyEnd <= 16u) {
+          uint32_t end = std::min(dirtyEnd, 16u);
+          uint32_t rangeMask = ((1u << (end - dirtyStart)) - 1u) << dirtyStart;
+          if (info->intMask & rangeMask)
+            constSet.dirtyMask |= D3D9ConstantDirtyStatic;
+        } else {
+          constSet.dirtyMask |= D3D9ConstantDirtyStatic;
+        }
+      }
+    } else if constexpr (ConstantType == D3D9ConstantType::Bool && ShaderType == D3D9ShaderType::VertexShader) {
+      // Bool constants are only backed by memory for SWVP vertex shaders.
+      // SWVP bool constant layouts are padded to 4 dwords (128 bools), so shaders
+      // sharing the same constant buffer layout can read up to the aligned bound.
+      if (CanSWVP() && dirtyStart < align(info->boolCount, 128u))
+        constSet.dirtyMask |= D3D9ConstantDirtyStatic;
     }
 
     return D3D_OK;
@@ -8152,51 +8478,74 @@ namespace dxvk {
     if (m_dirty.test(D3D9DeviceDirtyFlag::FFVertexData)) {
       m_dirty.clr(D3D9DeviceDirtyFlag::FFVertexData);
 
-      auto WorldView    = m_state.transforms[GetTransformIndex(D3DTS_VIEW)] * m_state.transforms[GetTransformIndex(D3DTS_WORLD)];
-      auto NormalMatrix = tryInverse(WorldView).value_or(Matrix4(1.0f));
-      auto Projection   = m_state.transforms[GetTransformIndex(D3DTS_PROJECTION)];
-
       auto data = GetConstantBuffer(CbvIndex::VSFixedFunction).AllocTyped<D3D9FixedFunctionVS>(1u);
-      data->WorldView    = WorldView;
-      data->NormalMatrix = NormalMatrix;
-      data->InverseView  = transpose(inverse(m_state.transforms[GetTransformIndex(D3DTS_VIEW)]));
-      data->Projection   = Projection;
-      data->WorldViewProj = Projection * WorldView;
 
-      for (uint32_t i = 0; i < data->TexcoordMatrices.size(); i++)
-        data->TexcoordMatrices[i] = m_state.transforms[GetTransformIndex(D3DTS_TEXTURE0) + i];
+      bool lighting = m_state.renderStates[D3DRS_LIGHTING] != 0 && !hasPositionT;
 
-      data->ViewportInfo = m_viewportInfo;
+      if (!hasPositionT) {
+        const auto& viewMtx = m_state.transforms[GetTransformIndex(D3DTS_VIEW)];
+        const auto& projMtx = m_state.transforms[GetTransformIndex(D3DTS_PROJECTION)];
 
-      uint32_t lightIdx = 0;
+        data->Projection = projMtx;
 
-      for (auto& light : m_state.lights) {
-        if (!light.isEnabled)
-          continue;
+        if (vertexBlendMode != D3D9FF_VertexBlendMode_Normal) {
+          auto WorldView = viewMtx * m_state.transforms[GetTransformIndex(D3DTS_WORLD)];
+          data->WorldView     = WorldView;
+          data->NormalMatrix  = tryInverse(WorldView).value_or(Matrix4(1.0f));
+          data->WorldViewProj = projMtx * WorldView;
+        }
 
-        // D3D8/9 will allow lights with invalid types to be set and retrieved,
-        // and even enabled, however they won't affect overall lighting
-        if (unlikely(!light.light.Type || light.light.Type > D3DLIGHT_DIRECTIONAL))
-          continue;
+        if (m_state.renderStates[D3DRS_CLIPPLANEENABLE] != 0) {
+          if (m_dirty.test(D3D9DeviceDirtyFlag::FFInverseView)) {
+            m_dirty.clr(D3D9DeviceDirtyFlag::FFInverseView);
+            m_cachedInverseView = transpose(inverse(viewMtx));
+          }
 
-        data->Lights[lightIdx++] = D3D9Light(light.light, m_state.transforms[GetTransformIndex(D3DTS_VIEW)]);
+          data->InverseView = m_cachedInverseView;
+        }
 
-        if (lightIdx == caps::MaxEnabledLights)
-          break;
+        for (uint32_t i = 0; i < data->TexcoordMatrices.size(); i++)
+          data->TexcoordMatrices[i] = m_state.transforms[GetTransformIndex(D3DTS_TEXTURE0) + i];
+
+        if (lighting) {
+          if (m_dirty.test(D3D9DeviceDirtyFlag::FFLights)) {
+            m_dirty.clr(D3D9DeviceDirtyFlag::FFLights);
+
+            uint32_t lightIdx = 0;
+            for (uint32_t idx : m_enabledLights) {
+              const auto& light = m_state.lights[idx];
+
+              // D3D8/9 will allow lights with invalid types to be set and retrieved,
+              // and even enabled, however they won't affect overall lighting
+              if (unlikely(!light.light.Type || light.light.Type > D3DLIGHT_DIRECTIONAL))
+                continue;
+
+              m_cachedLights[lightIdx++] = D3D9Light(light.light, viewMtx);
+
+              if (lightIdx == caps::MaxEnabledLights)
+                break;
+            }
+
+            m_cachedLightCount = lightIdx;
+          }
+
+          if (m_cachedLightCount)
+            std::memcpy(data->Lights.data(), m_cachedLights.data(), m_cachedLightCount * sizeof(D3D9Light));
+
+          data->Material = m_state.material;
+          data->GlobalAmbient = m_state.renderStates[D3DRS_AMBIENT];
+        }
       }
 
-      data->Material = m_state.material;
-      data->GlobalAmbient = m_state.renderStates[D3DRS_AMBIENT];
+      data->ViewportInfo = m_viewportInfo;
       data->TweenFactor = bit::cast<float>(m_state.renderStates[D3DRS_TWEENFACTOR]);
 
-      bool vertexHasPositionT = m_state.vertexDecl != nullptr && m_state.vertexDecl->TestFlag(D3D9VertexDeclFlag::HasPositionT);
-      data->VertexHasPositionT = vertexHasPositionT;
+      data->VertexHasPositionT = hasPositionT;
       data->VertexHasColor0    = m_state.vertexDecl != nullptr && m_state.vertexDecl->TestFlag(D3D9VertexDeclFlag::HasColor0);
       data->VertexHasColor1    = m_state.vertexDecl != nullptr && m_state.vertexDecl->TestFlag(D3D9VertexDeclFlag::HasColor1);
       data->VertexHasPointSize = m_state.vertexDecl != nullptr && m_state.vertexDecl->TestFlag(D3D9VertexDeclFlag::HasPointSize);
       data->VertexHasFog       = m_state.vertexDecl != nullptr && m_state.vertexDecl->TestFlag(D3D9VertexDeclFlag::HasFog);
 
-      bool lighting    = m_state.renderStates[D3DRS_LIGHTING] != 0 && !vertexHasPositionT;
       bool colorVertex = m_state.renderStates[D3DRS_COLORVERTEX] != 0;
       uint32_t mask    = (lighting && colorVertex)
                        ? (data->VertexHasColor0 ? D3DMCS_COLOR1 : D3DMCS_MATERIAL)
@@ -8214,8 +8563,7 @@ namespace dxvk {
       data->SpecularSource   = m_state.renderStates[D3DRS_SPECULARMATERIALSOURCE] & mask;
       data->EmissiveSource   = m_state.renderStates[D3DRS_EMISSIVEMATERIALSOURCE] & mask;
 
-      uint32_t lightCount = lightIdx;
-      data->LightCount       = lighting ? lightCount : 0;
+      data->LightCount       = lighting ? m_cachedLightCount : 0;
 
       for (uint32_t i = 0; i < caps::MaxTextureBlendStages; i++) {
         uint32_t transformFlags = m_state.textureStages[i][DXVK_TSS_TEXTURETRANSFORMFLAGS] & ~(D3DTTFF_PROJECTED);
@@ -8251,10 +8599,11 @@ namespace dxvk {
 
       auto data = GetConstantBuffer(CbvIndex::VSVertexBlendData).AllocTyped<Matrix4>(matrixCount);
 
-      for (uint32_t i = 0; i < matrixCount; i++) {
-        data[i] = m_state.transforms[GetTransformIndex(D3DTS_VIEW)] *
-          m_state.transforms[GetTransformIndex(D3DTS_WORLDMATRIX(i))];
-      }
+      const auto& viewMtx = m_state.transforms[GetTransformIndex(D3DTS_VIEW)];
+      const uint32_t worldBaseIdx = GetTransformIndex(D3DTS_WORLD);
+
+      for (uint32_t i = 0; i < matrixCount; i++)
+        data[i] = viewMtx * m_state.transforms[worldBaseIdx + i];
     }
   }
 
@@ -8475,6 +8824,7 @@ namespace dxvk {
 
     if (prevTextures != currTextures) {
       m_textureSlotTracking.ffpsTextures = currTextures;
+      m_dirty.set(D3D9DeviceDirtyFlag::SamplerSpecData);
 
       UpdateActiveHazardsRT(prevTextures | currTextures);
       UpdateActiveHazardsDS(prevTextures | currTextures);
@@ -8703,7 +9053,9 @@ namespace dxvk {
     rs[D3DRS_LOCALVIEWER]                = TRUE;
     rs[D3DRS_RANGEFOGENABLE]             = FALSE;
     rs[D3DRS_NORMALIZENORMALS]           = FALSE;
-    m_dirty.set(D3D9DeviceDirtyFlag::FFVertexData);
+    m_dirty.set(D3D9DeviceDirtyFlag::FFVertexData,
+                D3D9DeviceDirtyFlag::FFInverseView,
+                D3D9DeviceDirtyFlag::FFLights);
 
     // PS
     rs[D3DRS_SPECULARENABLE]             = FALSE;
@@ -8811,6 +9163,7 @@ namespace dxvk {
 
     m_dirty.set(D3D9DeviceDirtyFlag::SharedPixelShaderData);
     m_dirty.set(D3D9DeviceDirtyFlag::FFPixelShader);
+    m_dirty.set(D3D9DeviceDirtyFlag::SamplerSpecData);
 
     for (uint32_t i = 0; i < caps::MaxStreams; i++)
       m_state.streamFreq[i] = 1;

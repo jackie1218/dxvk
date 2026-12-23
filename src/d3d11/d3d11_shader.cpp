@@ -219,7 +219,8 @@ namespace dxvk {
     const void*                   pShaderBytecode,
           size_t                  BytecodeLength,
     const D3D11ShaderIcbInfo&     Icb,
-    const D3D11BindingMask&       BindingMask)
+    const D3D11BindingMask&       BindingMask,
+          bool                    Register)
   : m_bindings(BindingMask) {
     if (Logger::logLevel() <= LogLevel::Debug)
       Logger::debug(str::format("Compiling shader ", ShaderKey.toString()));
@@ -228,7 +229,15 @@ namespace dxvk {
       GatherInterefaceInfo(pLinkage, pShaderBytecode, BytecodeLength);
 
     CreateIrShader(pDevice, ShaderKey, ModuleInfo, pShaderBytecode, BytecodeLength, Icb);
-    pDevice->GetDXVKDevice()->registerShader(m_shader);
+
+    if (Register)
+      RegisterShader(pDevice);
+  }
+
+
+  void D3D11CommonShader::RegisterShader(D3D11Device* pDevice) const {
+    if (m_shader != nullptr)
+      pDevice->GetDXVKDevice()->registerShader(m_shader);
   }
 
 
@@ -263,15 +272,17 @@ namespace dxvk {
     }
 
     // Create actual shader converter
+    std::string shaderName = ShaderKey.toString();
+
     m_shader = pDevice->GetDXVKDevice()->createCachedShader(
-      ShaderKey.toString(), ModuleInfo, nullptr);
+      shaderName, ModuleInfo, nullptr);
 
     if (!m_shader) {
       Rc<D3D11ShaderConverter> converter = new D3D11ShaderConverter(ShaderKey,
         ModuleInfo, pShaderBytecode, BytecodeLength, bool(m_buffer));
 
       m_shader = pDevice->GetDXVKDevice()->createCachedShader(
-        ShaderKey.toString(), ModuleInfo, std::move(converter));
+        shaderName, ModuleInfo, std::move(converter));
     }
   }
 
@@ -323,6 +334,21 @@ namespace dxvk {
   
   D3D11ShaderModuleSet:: D3D11ShaderModuleSet() { }
   D3D11ShaderModuleSet::~D3D11ShaderModuleSet() { }
+
+
+  bool D3D11ShaderModuleSet::FindShaderModule(
+    const DxvkShaderHash&         ShaderKey,
+          D3D11CommonShader*      pShader) {
+    std::shared_lock<dxvk::shared_mutex> lock(m_mutex);
+
+    auto entry = m_modules.find(ShaderKey);
+    if (entry != m_modules.end()) {
+      *pShader = entry->second;
+      return true;
+    }
+
+    return false;
+  }
   
   
   HRESULT D3D11ShaderModuleSet::GetShaderModule(
@@ -335,26 +361,52 @@ namespace dxvk {
     const D3D11ShaderIcbInfo&     Icb,
     const D3D11BindingMask&       BindingMask,
           D3D11CommonShader*      pShader) {
-    std::unique_lock<dxvk::mutex> lock(m_mutex);
+    if (FindShaderModule(ShaderKey, pShader))
+      return S_OK;
 
-    auto entry = m_modules.find(ShaderKey);
-    if (entry != m_modules.end()) {
-      *pShader = entry->second;
+    if (pLinkage) {
+      std::unique_lock<dxvk::shared_mutex> lock(m_mutex);
+
+      auto entry = m_modules.find(ShaderKey);
+      if (entry != m_modules.end()) {
+        *pShader = entry->second;
+        return S_OK;
+      }
+
+      D3D11CommonShader module;
+
+      try {
+        module = D3D11CommonShader(pDevice, pLinkage, ShaderKey,
+          ModuleInfo, pShaderBytecode, BytecodeLength, Icb, BindingMask);
+      } catch (const DxvkError& e) {
+        Logger::err(e.message());
+        return E_INVALIDARG;
+      }
+
+      auto result = m_modules.try_emplace(ShaderKey, std::move(module));
+      *pShader = result.first->second;
       return S_OK;
     }
 
     D3D11CommonShader module;
 
     try {
-      module = D3D11CommonShader(pDevice, pLinkage, ShaderKey,
-        ModuleInfo, pShaderBytecode, BytecodeLength, Icb, BindingMask);
+      module = D3D11CommonShader(pDevice, nullptr, ShaderKey,
+        ModuleInfo, pShaderBytecode, BytecodeLength, Icb, BindingMask, false);
     } catch (const DxvkError& e) {
       Logger::err(e.message());
       return E_INVALIDARG;
     }
 
-    m_modules.insert({ ShaderKey, module });
-    *pShader = std::move(module);
+    { std::unique_lock<dxvk::shared_mutex> lock(m_mutex);
+      auto result = m_modules.try_emplace(ShaderKey, std::move(module));
+
+      if (result.second)
+        result.first->second.RegisterShader(pDevice);
+
+      *pShader = result.first->second;
+    }
+
     return S_OK;
   }
 

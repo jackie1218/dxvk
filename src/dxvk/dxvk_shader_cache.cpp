@@ -37,33 +37,47 @@ namespace dxvk {
     k.name = name;
     k.createInfo = options;
 
-    auto entry = m_lut.find(k);
+    LutEntry lutEntry = { };
 
-    if (entry == m_lut.end()) {
-      if (Logger::logLevel() <= LogLevel::Debug)
-        Logger::debug(str::format("Shader cache miss: ", name));
+    { std::shared_lock lutLock(m_lutMutex);
+      auto entry = m_lut.find(k);
 
-      return nullptr;
+      if (entry == m_lut.end() || !entry->second) {
+        if (Logger::logLevel() <= LogLevel::Debug)
+          Logger::debug(str::format("Shader cache miss: ", name));
+
+        return nullptr;
+      }
+
+      lutEntry = *entry->second;
     }
 
     if (Logger::logLevel() <= LogLevel::Debug) {
       Logger::debug(str::format("Shader cache hit: ", name,
-        " (offset: ", entry->second.offset,
-        ", size: ", entry->second.binarySize,
-        ", metadata: ", entry->second.metadataSize, ")"));
+        " (offset: ", lutEntry.offset,
+        ", size: ", lutEntry.binarySize,
+        ", metadata: ", lutEntry.metadataSize, ")"));
     }
 
     std::unique_lock lock(m_fileMutex);
-    auto shader = loadCachedShaderLocked(entry->first, entry->second);
+
+    if (m_status.load() != Status::OpenReadWrite)
+      return nullptr;
+
+    auto shader = loadCachedShaderLocked(k, lutEntry);
 
     if (!shader) {
       Logger::warn(str::format("Failed to load cached shader ", name));
 
-      m_lut.clear();
-      if (!openWriteOnlyLocked())
+      if (!openWriteOnlyLocked()) {
         Logger::warn(str::format("Failed to re-initialize shader cache ", name));
+        m_status.store(Status::CacheDisabled);
+      } else {
+        m_status.store(Status::OpenWriteOnly);
+      }
 
-      m_status.store(Status::OpenWriteOnly);
+      std::unique_lock lutLock(m_lutMutex);
+      m_lut.clear();
     }
 
     return shader;
@@ -78,8 +92,12 @@ namespace dxvk {
     k.name = shader->debugName();
     k.createInfo = shader->getShaderCreateInfo();
 
-    if (m_lut.find(k) == m_lut.end()) {
-      std::unique_lock lock(m_writeMutex);
+    { std::unique_lock lutLock(m_lutMutex);
+      if (!m_lut.try_emplace(std::move(k), std::nullopt).second)
+        return;
+    }
+
+    { std::unique_lock lock(m_writeMutex);
       m_writeQueue.push(std::move(shader));
       m_writeCond.notify_one();
 
@@ -216,16 +234,19 @@ namespace dxvk {
       return false;
     }
 
+    std::unique_lock lutLock(m_lutMutex);
+
     while (offset < size) {
       LutKey k;
       LutEntry e;
 
       if (!readShaderLutEntry(k, e, offset)) {
         Logger::warn("Failed to parse cache look-up table.");
+        m_lut.clear();
         return false;
       }
 
-      m_lut.insert_or_assign(k, e);
+      m_lut.insert_or_assign(std::move(k), e);
     }
 
     auto cacheSize = m_binFile.size();;
@@ -501,6 +522,9 @@ namespace dxvk {
 
       if (drain) {
         std::unique_lock fileLock(m_fileMutex);
+
+        if (m_status.load() < Status::OpenWriteOnly)
+          return;
 
         for (const auto& shader : localQueue) {
           if (!writeShaderToCache(*shader)) {

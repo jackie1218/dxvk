@@ -276,7 +276,8 @@ namespace dxvk {
     static bool updateSamplers(T& types, T& modes, uint32_t textureTypes, uint32_t nullMask,
         uint32_t fetch4Mask, uint32_t drefMask, uint32_t drefClampMask) {
       // Forward null texture mask as texture type '3'
-      uint32_t nullTypes = bit::interleave(nullMask, nullMask);
+      uint32_t nullSplit = bit::split2(uint16_t(nullMask));
+      uint32_t nullTypes = nullSplit | (nullSplit << 1u);
       uint32_t newTypes = nullTypes | textureTypes;
 
       // As for the modes, treat it as a two-bit value:
@@ -284,10 +285,14 @@ namespace dxvk {
       // - 1: Fetch4 (color only)
       // - 2: Depth-compare
       // - 3: Depth-compare with dref clamp
-      uint32_t newFetch4 = fetch4Mask & ~drefMask;
-      uint32_t newClamp = drefClampMask & drefMask;
+      uint32_t newModes = 0u;
 
-      uint32_t newModes = bit::interleave(newFetch4 | newClamp, drefMask) & ~nullTypes;
+      if (unlikely((fetch4Mask | drefMask) & 0xffffu)) {
+        uint32_t newFetch4 = fetch4Mask & ~drefMask;
+        uint32_t newClamp = drefClampMask & drefMask;
+
+        newModes = bit::interleave(newFetch4 | newClamp, drefMask) & ~nullTypes;
+      }
 
       bool dirty = false;
       dirty |= set(types, newTypes);
@@ -341,20 +346,26 @@ namespace dxvk {
   };
 
   struct D3D9Light {
-    D3D9Light(const D3DLIGHT9& light, Matrix4 viewMtx)
+    D3D9Light() = default;
+
+    D3D9Light(const D3DLIGHT9& light, const Matrix4& viewMtx)
       : Diffuse      ( Vector4(light.Diffuse.r,  light.Diffuse.g,  light.Diffuse.b,  light.Diffuse.a) )
       , Specular     ( Vector4(light.Specular.r, light.Specular.g, light.Specular.b, light.Specular.a) )
       , Ambient      ( Vector4(light.Ambient.r,  light.Ambient.g,  light.Ambient.b,  light.Ambient.a) )
-      , Position     ( viewMtx * Vector4(light.Position.x,  light.Position.y,  light.Position.z,  1.0f) )
-      , Direction    ( normalize(viewMtx * Vector4(light.Direction.x, light.Direction.y, light.Direction.z, 0.0f)) )
+      , Position     ( light.Type != D3DLIGHT_DIRECTIONAL
+                         ? viewMtx * Vector4(light.Position.x,  light.Position.y,  light.Position.z,  1.0f)
+                         : Vector4(0.0f) )
+      , Direction    ( light.Type != D3DLIGHT_POINT
+                         ? normalize(viewMtx * Vector4(light.Direction.x, light.Direction.y, light.Direction.z, 0.0f))
+                         : Vector4(0.0f) )
       , Type         ( light.Type )
       , Range        ( light.Range )
       , Falloff      ( light.Falloff )
       , Attenuation0 ( light.Attenuation0 )
       , Attenuation1 ( light.Attenuation1 )
       , Attenuation2 ( light.Attenuation2 )
-      , Theta        ( cosf(light.Theta / 2.0f) )
-      , Phi          ( cosf(light.Phi / 2.0f) ) { }
+      , Theta        ( light.Type == D3DLIGHT_SPOT ? cosf(light.Theta / 2.0f) : 0.0f )
+      , Phi          ( light.Type == D3DLIGHT_SPOT ? cosf(light.Phi / 2.0f)   : 0.0f ) { }
 
     Vector4 Diffuse;
     Vector4 Specular;
@@ -363,14 +374,14 @@ namespace dxvk {
     Vector4 Position;
     Vector4 Direction;
 
-    D3DLIGHTTYPE Type;
-    float Range;
-    float Falloff;
-    float Attenuation0;
-    float Attenuation1;
-    float Attenuation2;
-    float Theta;
-    float Phi;
+    D3DLIGHTTYPE Type = D3DLIGHT_DIRECTIONAL;
+    float Range = 0.0f;
+    float Falloff = 0.0f;
+    float Attenuation0 = 0.0f;
+    float Attenuation1 = 0.0f;
+    float Attenuation2 = 0.0f;
+    float Theta = 0.0f;
+    float Phi = 0.0f;
   };
 
   constexpr D3DLIGHT9 DefaultLight = {
@@ -603,8 +614,17 @@ namespace dxvk {
   using D3D9CapturableState = D3D9State<dynamic_item>;
   using D3D9DeviceState = D3D9State<static_item>;
 
+  struct D3D9ConstantDirtyRange {
+    uint32_t first = 0u;
+    uint32_t last  = 0u;
+
+    explicit operator bool() const {
+      return first < last;
+    }
+  };
+
   template<D3D9ShaderType ShaderType, D3D9ConstantType ConstantType, typename T, typename StateType>
-  bool UpdateStateConstants(
+  D3D9ConstantDirtyRange UpdateStateConstants(
           StateType*           pState,
           UINT                 StartRegister,
     const T*                   pConstantData,
@@ -614,20 +634,28 @@ namespace dxvk {
         ? pState->vsConsts->bConsts
         : pState->psConsts->bConsts;
 
+      uint32_t firstDirty = Count;
+      uint32_t lastDirty  = 0u;
+
       for (uint32_t i = 0; i < Count; i++) {
         const uint32_t constantIdx = StartRegister + i;
         const uint32_t arrayIdx    = constantIdx / 32;
         const uint32_t bitIdx      = constantIdx % 32;
 
-        const uint32_t bit = 1u << bitIdx;
+        const uint32_t bit    = 1u << bitIdx;
+        const uint32_t oldVal = dstData[arrayIdx];
+        const uint32_t newVal = pConstantData[i] ? (oldVal | bit) : (oldVal & ~bit);
 
-        dstData[arrayIdx] &= ~bit;
-
-        if (pConstantData[i])
-          dstData[arrayIdx] |= bit;
+        if (oldVal != newVal) {
+          dstData[arrayIdx] = newVal;
+          firstDirty = std::min(firstDirty, i);
+          lastDirty  = i + 1u;
+        }
       }
 
-      return true;
+      return firstDirty < lastDirty
+        ? D3D9ConstantDirtyRange { firstDirty, lastDirty }
+        : D3D9ConstantDirtyRange { 0u, 0u };
     } else {
       static_assert(sizeof(T) == 4u);
 
@@ -649,33 +677,46 @@ namespace dxvk {
       auto* dstPtr = reinterpret_cast<      __m128i*>(dstData);
       auto* srcPtr = reinterpret_cast<const __m128i*>(pConstantData);
 
-      // In the first loop, find the first contant that has changed, if any, and
-      // only copy that. Basically a glorified memcmp. The idea is to give feedback
-      // to the caller on whether any constant values have changed.
-      bool dirty = false;
+      // In the first loop, find the first constant that has changed, if any.
+      // Basically a glorified memcmp. The idea is to give feedback to the caller
+      // on the exact dirty range of constants that changed.
+      uint32_t firstDirty = 0u;
 
-      uint32_t index = 0u;
+      while (firstDirty < Count) {
+        __m128i srcData = _mm_loadu_si128(srcPtr + firstDirty);
+        __m128i curData = _mm_loadu_si128(dstPtr + firstDirty);
 
-      while (index < Count) {
-        __m128i srcData = _mm_loadu_si128(srcPtr + index);
-        __m128i dstData = _mm_loadu_si128(dstPtr + index);
+        __m128i eqMask = _mm_cmpeq_epi32(srcData, curData);
 
-        __m128i eqMask = _mm_cmpeq_epi32(srcData, dstData);
-
-        dirty = _mm_movemask_epi8(eqMask) != 0xffff;
-        index += 1u;
-
-        if (dirty) {
-          _mm_storeu_si128(dstPtr + index - 1u, srcData);
+        if (_mm_movemask_epi8(eqMask) != 0xffff)
           break;
-        }
+
+        firstDirty += 1u;
       }
 
-      if (unlikely(!dirty))
-        return false;
+      if (unlikely(firstDirty == Count))
+        return D3D9ConstantDirtyRange { 0u, 0u };
 
-      // Once we know constants have changed, just copy the rest.
-      while (index + 2u <= Count) {
+      // Trim unchanged trailing constants so coalesced spans don't inflate
+      // changedFloatCount or trigger spurious bit-range overlap.
+      uint32_t lastDirty = Count;
+
+      while (lastDirty > firstDirty + 1u) {
+        __m128i srcData = _mm_loadu_si128(srcPtr + lastDirty - 1u);
+        __m128i curData = _mm_loadu_si128(dstPtr + lastDirty - 1u);
+
+        __m128i eqMask = _mm_cmpeq_epi32(srcData, curData);
+
+        if (_mm_movemask_epi8(eqMask) != 0xffff)
+          break;
+
+        lastDirty -= 1u;
+      }
+
+      // Copy only [firstDirty, lastDirty).
+      uint32_t index = firstDirty;
+
+      while (index + 2u <= lastDirty) {
         __m128i src0 = _mm_loadu_si128(srcPtr + index + 0u);
         __m128i src1 = _mm_loadu_si128(srcPtr + index + 1u);
 
@@ -685,21 +726,28 @@ namespace dxvk {
         index += 2u;
       }
 
-      if (index < Count) {
+      if (index < lastDirty) {
         __m128i srcData = _mm_loadu_si128(srcPtr + index);
         _mm_storeu_si128(dstPtr + index, srcData);
       }
 
-      return true;
-      // If any mask bit is 0, a constant has changed
+      return D3D9ConstantDirtyRange { firstDirty, lastDirty };
       #else
-      size_t dataSize = Count * sizeof(*dstData);
+      const auto* srcVec = reinterpret_cast<const Vector4Base<T>*>(pConstantData);
 
-      if (!std::memcmp(&dstData->data, pConstantData, dataSize))
-        return false;
+      uint32_t firstDirty = 0u;
+      while (firstDirty < Count && !std::memcmp(&dstData[firstDirty].data, &srcVec[firstDirty].data, sizeof(*dstData)))
+        firstDirty += 1u;
 
-      std::memcpy(&dstData->data, pConstantData, dataSize);
-      return true;
+      if (unlikely(firstDirty == Count))
+        return D3D9ConstantDirtyRange { 0u, 0u };
+
+      uint32_t lastDirty = Count;
+      while (lastDirty > firstDirty + 1u && !std::memcmp(&dstData[lastDirty - 1u].data, &srcVec[lastDirty - 1u].data, sizeof(*dstData)))
+        lastDirty -= 1u;
+
+      std::memcpy(&dstData[firstDirty].data, &srcVec[firstDirty].data, (lastDirty - firstDirty) * sizeof(*dstData));
+      return D3D9ConstantDirtyRange { firstDirty, lastDirty };
       #endif
     }
   }

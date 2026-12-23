@@ -2062,6 +2062,9 @@ namespace dxvk {
       return E_INVALIDARG;
     }
 
+    if (m_shaderModules.FindShaderModule(ShaderKey, pShaderModule))
+      return S_OK;
+
     // Parse dxbc binary and I/O signatures and validate that all
     // features used by the shader are enabled on the device
     dxbc_spv::dxbc::Parser parser(container.getCodeChunk());
@@ -2966,10 +2969,10 @@ namespace dxvk {
     }
 
     D3D11SamplerState* pSS = static_cast<D3D11SamplerState*>(samplerState);
-    Rc<DxvkSampler> pDSS = pSS->GetDXVKSampler();
+    const auto& pDSS = pSS->GetDXVKSampler();
 
     D3D11ShaderResourceView* pSRV = static_cast<D3D11ShaderResourceView*>(srv);
-    Rc<DxvkImageView> pIV = pSRV->GetImageView();
+    const auto& pIV = pSRV->GetImageView();
 
     LockImage(pIV->image(), 0u);
 
@@ -3121,7 +3124,7 @@ namespace dxvk {
     if (FAILED(m_device->CreateUnorderedAccessView(pResource, pDesc, &uav)))
       return false;
 
-    Rc<DxvkImageView> dxvkImageView = static_cast<D3D11UnorderedAccessView*>(uav.ptr())->GetImageView();
+    const auto& dxvkImageView = static_cast<D3D11UnorderedAccessView*>(uav.ptr())->GetImageView();
     LockImage(dxvkImageView->image(), 0u);
 
     VkImageViewHandleInfoNVX imageViewHandleInfo = {VK_STRUCTURE_TYPE_IMAGE_VIEW_HANDLE_INFO_NVX};
@@ -3151,7 +3154,7 @@ namespace dxvk {
       return false;
     }
 
-    Rc<DxvkImage> dxvkImage = GetCommonTexture(pResource)->GetImage();
+    const auto& dxvkImage = GetCommonTexture(pResource)->GetImage();
 
     if (!(dxvkImage->info().usage & VK_IMAGE_USAGE_SAMPLED_BIT)) {
       Logger::warn(str::format("CreateShaderResourceViewAndGetDriverHandleNVX(res=", pResource, "): Image not SRV compatible"));
@@ -3163,7 +3166,7 @@ namespace dxvk {
     if (FAILED(m_device->CreateShaderResourceView(pResource, pDesc, &srv)))
       return false;
 
-    Rc<DxvkImageView> dxvkImageView = static_cast<D3D11ShaderResourceView*>(srv.ptr())->GetImageView();
+    const auto& dxvkImageView = static_cast<D3D11ShaderResourceView*>(srv.ptr())->GetImageView();
     LockImage(dxvkImageView->image(), 0u);
 
     VkImageViewHandleInfoNVX imageViewHandleInfo = {VK_STRUCTURE_TYPE_IMAGE_VIEW_HANDLE_INFO_NVX};

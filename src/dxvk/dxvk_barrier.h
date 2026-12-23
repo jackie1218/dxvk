@@ -352,15 +352,7 @@ namespace dxvk {
      * \returns \c true if any barriers use the given source stages
      */
     bool hasPendingStages(VkPipelineStageFlags2 stages) const {
-      if (m_memoryBarrier.srcStageMask & stages)
-        return true;
-
-      for (const auto& b : m_imageBarriers) {
-        if (b.srcStageMask & stages)
-          return true;
-      }
-
-      return false;
+      return ((m_memoryBarrier.srcStageMask | m_imageSrcStages) & stages) != 0u;
     }
 
     /**
@@ -370,15 +362,7 @@ namespace dxvk {
     bool hasPendingAccess(VkAccessFlags2 access) const {
       access |= VK_ACCESS_2_MEMORY_WRITE_BIT;
 
-      if (m_memoryBarrier.srcAccessMask & access)
-        return true;
-
-      for (const auto& b : m_imageBarriers) {
-        if (b.srcAccessMask & access)
-          return true;
-      }
-
-      return false;
+      return ((m_memoryBarrier.srcAccessMask | m_imageSrcAccess) & access) != 0u;
     }
 
     /**
@@ -392,15 +376,7 @@ namespace dxvk {
       if (access & vk::AccessReadMask) access |= VK_ACCESS_2_MEMORY_READ_BIT;
       if (access & vk::AccessWriteMask) access |= VK_ACCESS_2_MEMORY_WRITE_BIT;
 
-      if (m_memoryBarrier.dstAccessMask & access)
-        return true;
-
-      for (const auto& b : m_imageBarriers) {
-        if (b.dstAccessMask & access)
-          return true;
-      }
-
-      return false;
+      return ((m_memoryBarrier.dstAccessMask | m_imageDstAccess) & access) != 0u;
     }
 
   private:
@@ -411,6 +387,10 @@ namespace dxvk {
 
     VkPipelineStageFlags2 m_hostSrcStages = 0u;
     VkAccessFlags2        m_hostDstAccess = 0u;
+
+    VkPipelineStageFlags2 m_imageSrcStages = 0u;
+    VkAccessFlags2        m_imageSrcAccess = 0u;
+    VkAccessFlags2        m_imageDstAccess = 0u;
 
     bool                  m_keepImageBarriers = false;
 

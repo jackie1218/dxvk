@@ -73,7 +73,8 @@ namespace dxvk::sync {
       uint32_t expected = 0u;
       uint32_t threadId = dxvk::this_thread::get_id();
 
-      if (likely(m_owner.compare_exchange_weak(expected, threadId, std::memory_order_acquire)))
+      if (likely(m_owner.compare_exchange_weak(expected, threadId,
+          std::memory_order_acquire, std::memory_order_relaxed)))
         return ScopedDeviceGuard(this);
 
       // Current thread already holds lock. We know the lock guard
@@ -94,7 +95,7 @@ namespace dxvk::sync {
     ScopedDeviceGuard lockContested(uint32_t threadId);
 
     void unlock() {
-      m_owner.store(0u);
+      m_owner.store(0u, std::memory_order_release);
     }
 
   };

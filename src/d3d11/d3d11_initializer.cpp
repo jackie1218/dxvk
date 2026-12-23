@@ -56,7 +56,7 @@ namespace dxvk {
 
   void D3D11Initializer::InitUavCounter(
           D3D11UnorderedAccessView*   pUav) {
-    auto counterView = pUav->GetCounterView();
+    const auto& counterView = pUav->GetCounterView();
 
     if (!counterView)
       return;
@@ -116,7 +116,7 @@ namespace dxvk {
   void D3D11Initializer::InitDeviceLocalBuffer(
           D3D11Buffer*                pBuffer,
     const D3D11_SUBRESOURCE_DATA*     pInitialData) {
-    Rc<DxvkBuffer> buffer = pBuffer->GetBuffer();
+    const auto& buffer = pBuffer->GetBuffer();
 
     if (pInitialData != nullptr && pInitialData->pSysMem != nullptr) {
       auto stagingSlice = AllocStagingBuffer(buffer->info().size);
@@ -125,7 +125,7 @@ namespace dxvk {
       std::memcpy(stagingSlice.mapPtr(0), pInitialData->pSysMem, stagingSlice.length());
 
       EmitCs(stagingSize, [
-        cBuffer       = std::move(buffer),
+        cBuffer       = buffer,
         cStagingSlice = std::move(stagingSlice)
       ] (DxvkContext* ctx) {
         ctx->uploadBuffer(cBuffer, 0u,
@@ -135,7 +135,7 @@ namespace dxvk {
       });
     } else {
       EmitCs(0u, [
-        cBuffer = std::move(buffer)
+        cBuffer = buffer
       ] (DxvkContext* ctx) {
         ctx->initBuffer(cBuffer);
       });
@@ -160,7 +160,7 @@ namespace dxvk {
           D3D11CommonTexture*         pTexture,
     const D3D11_SUBRESOURCE_DATA*     pInitialData) {
     // Image migt be null if this is a staging resource
-    Rc<DxvkImage> image = pTexture->GetImage();
+    const auto& image = pTexture->GetImage();
     auto desc = pTexture->Desc();
 
     VkFormat packedFormat = m_parent->LookupPackedFormat(desc->Format, pTexture->GetFormatMode()).Format;
@@ -214,7 +214,7 @@ namespace dxvk {
         auto stagingSize = stagingSlice.length();
 
         EmitCs(stagingSize, [
-          cImage        = std::move(image),
+          cImage        = image,
           cStagingSlice = std::move(stagingSlice),
           cFormat       = packedFormat
         ] (DxvkContext* ctx) {
@@ -230,7 +230,7 @@ namespace dxvk {
         // undefined if no initial data is provided, some applications
         // expect a resource to be pre-cleared.
         EmitCs(0u, [
-          cImage = std::move(image)
+          cImage = image
         ] (DxvkContext* ctx) {
           ctx->initImage(cImage, VK_IMAGE_LAYOUT_UNDEFINED);
         });
@@ -249,7 +249,7 @@ namespace dxvk {
   void D3D11Initializer::InitHostVisibleTexture(
           D3D11CommonTexture*         pTexture,
     const D3D11_SUBRESOURCE_DATA*     pInitialData) {
-    Rc<DxvkImage> image = pTexture->GetImage();
+    const auto& image = pTexture->GetImage();
     auto formatInfo = image->formatInfo();
 
     for (uint32_t layer = 0; layer < pTexture->Desc()->ArraySize; layer++) {
@@ -297,7 +297,7 @@ namespace dxvk {
 
     // Initialize the image on the GPU
     EmitCs(0u, [
-      cImage = std::move(image)
+      cImage = image
     ] (DxvkContext* ctx) {
       ctx->initImage(cImage, VK_IMAGE_LAYOUT_PREINITIALIZED);
     });
@@ -417,6 +417,7 @@ namespace dxvk {
   void D3D11Initializer::FlushCsChunkLocked() {
     m_parent->GetContext()->InjectCsChunk(DxvkCsQueue::HighPriority, std::move(m_csChunk), false);
     m_csChunk = m_parent->AllocCsChunk(DxvkCsChunkFlag::SingleUse);
+    m_hasCommands.store(false, std::memory_order_release);
   }
 
 

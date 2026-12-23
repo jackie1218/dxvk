@@ -480,7 +480,7 @@ namespace dxvk {
       return m_globalLayout;
 
     VkImageSubresource subresource = { };
-    subresource.aspectMask = subresources.aspectMask & (subresources.aspectMask - 1u);
+    subresource.aspectMask = subresources.aspectMask & (~subresources.aspectMask + 1u);
     subresource.mipLevel = subresources.baseMipLevel;
     subresource.arrayLayer = subresources.baseArrayLayer;
 

@@ -52,7 +52,7 @@ namespace dxvk {
 
 
   /** Function type to process buffer descriptors */
-  using WriteBufferDescriptorsFn = void (const DxvkDescriptorCopyWorker*, DxvkDescriptor*, uint32_t, const DxvkDescriptorCopyBuffer*);
+  using WriteBufferDescriptorsFn = void (DxvkDescriptorCopyWorker*, DxvkDescriptor*, uint32_t, const DxvkDescriptorCopyBuffer*);
 
 
   /**
@@ -67,6 +67,7 @@ namespace dxvk {
     constexpr static size_t DescriptorCount = 4096u;
     constexpr static size_t RangeCount      = 256u;
     constexpr static size_t BlockCount      = 4u;
+    constexpr static size_t BufferBatchSize = 256u;
   public:
 
     DxvkDescriptorCopyWorker(const Rc<DxvkDevice>& device);
@@ -145,6 +146,11 @@ namespace dxvk {
     std::array<Block, BlockCount> m_blocks = { };
     size_t                        m_blockIndex = 0u;
 
+    std::array<DxvkDescriptor,              BufferBatchSize> m_scratchDescriptors;
+    std::array<VkHostAddressRangeEXT,       BufferBatchSize> m_hostRanges;
+    std::array<VkDeviceAddressRangeEXT,     BufferBatchSize> m_bufferRanges;
+    std::array<VkResourceDescriptorInfoEXT, BufferBatchSize> m_writes;
+
     std::thread m_thread;
 
     Block* getBlock() {
@@ -160,19 +166,19 @@ namespace dxvk {
     void runWorker();
 
     static void writeBufferDescriptorsGeneric(
-      const DxvkDescriptorCopyWorker* worker,
+            DxvkDescriptorCopyWorker* worker,
             DxvkDescriptor*           descriptors,
             uint32_t                  bufferCount,
       const DxvkDescriptorCopyBuffer* bufferInfos);
 
     static void writeBufferDescriptorsGetDescriptorExt(
-      const DxvkDescriptorCopyWorker* worker,
+            DxvkDescriptorCopyWorker* worker,
             DxvkDescriptor*           descriptors,
             uint32_t                  bufferCount,
       const DxvkDescriptorCopyBuffer* bufferInfos);
 
     static void writeBufferDescriptorsSteamDeck(
-      const DxvkDescriptorCopyWorker* worker,
+            DxvkDescriptorCopyWorker* worker,
             DxvkDescriptor*           descriptors,
             uint32_t                  bufferCount,
       const DxvkDescriptorCopyBuffer* bufferInfos);

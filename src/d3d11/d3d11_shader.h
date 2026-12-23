@@ -1,6 +1,7 @@
 #pragma once
 
 #include <mutex>
+#include <shared_mutex>
 #include <unordered_map>
 
 #include "../dxvk/dxvk_device.h"
@@ -149,10 +150,13 @@ namespace dxvk {
       const void*                   pShaderBytecode,
             size_t                  BytecodeLength,
       const D3D11ShaderIcbInfo&     Icb,
-      const D3D11BindingMask&       BindingMask);
+      const D3D11BindingMask&       BindingMask,
+            bool                    Register = true);
     ~D3D11CommonShader();
 
-    Rc<DxvkShader> GetShader() const {
+    void RegisterShader(D3D11Device* pDevice) const;
+
+    const Rc<DxvkShader>& GetShader() const {
       return m_shader;
     }
 
@@ -288,6 +292,10 @@ namespace dxvk {
     
     D3D11ShaderModuleSet();
     ~D3D11ShaderModuleSet();
+
+    bool FindShaderModule(
+      const DxvkShaderHash&         ShaderKey,
+            D3D11CommonShader*      pShader);
     
     HRESULT GetShaderModule(
             D3D11Device*            pDevice,
@@ -302,7 +310,7 @@ namespace dxvk {
     
   private:
     
-    dxvk::mutex m_mutex;
+    dxvk::shared_mutex m_mutex;
     
     std::unordered_map<
       DxvkShaderHash,

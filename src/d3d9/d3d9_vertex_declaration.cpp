@@ -12,6 +12,7 @@ namespace dxvk {
     : D3D9VertexDeclBase(pDevice) {
     this->SetFVF(FVF);
     this->Classify();
+    m_flags.set(D3D9VertexDeclFlag::IsFvf);
   }
 
 

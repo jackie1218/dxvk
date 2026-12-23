@@ -368,8 +368,10 @@ namespace dxvk {
      * \param [in] pipeline Pipeline
      */
     void trackGraphicsPipeline(DxvkGraphicsPipeline* pipeline) {
-      pipeline->acquirePipeline();
-      m_pipelines.push_back(pipeline);
+      if (pipeline->trackId(m_trackingId)) {
+        pipeline->acquirePipeline();
+        m_pipelines.push_back(pipeline);
+      }
     }
 
     /**

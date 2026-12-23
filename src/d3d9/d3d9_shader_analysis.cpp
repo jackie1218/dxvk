@@ -62,6 +62,15 @@ namespace dxvk {
     for (size_t i = 0u; i < shaderDefs.ints.size(); i++)
       clrBit(constMaskI, shaderDefs.ints[i]);
 
+    if (!m_constants.floatsAccessedDynamically) {
+      uint32_t copyDwords = std::min<uint32_t>(constMaskF.size(), m_constants.floatMask.dwordCount());
+      for (uint32_t i = 0u; i < copyDwords; i++)
+        m_constants.floatMask.dword(i) = constMaskF[i];
+    }
+
+    if (!constMaskI.empty())
+      m_constants.intMask = uint16_t(constMaskI[0u]);
+
     D3D9ConstantBufferLayout constLayoutF = m_constants.floatsAccessedDynamically
       ? D3D9ConstantBufferLayout(m_constants.floatCount, constMaskF.size(), constMaskF.data(),
           shaderDefs.floats.size(), shaderDefs.floats.data())

@@ -379,7 +379,7 @@ namespace dxvk {
       // a CPU copy from the previous buffer slice, to avoid the sync point.
       bool doInvalidatePreserve = false;
 
-      auto buffer = pResource->GetBuffer();
+      const auto& buffer = pResource->GetBuffer();
       auto sequenceNumber = pResource->GetSequenceNumber();
 
       if (MapType != D3D11_MAP_READ && !MapFlags && bufferSize <= D3D11Initializer::MaxMemoryPerSubmission) {
@@ -401,7 +401,7 @@ namespace dxvk {
         auto dstPtr = dstSlice->mapPtr();
 
         EmitCs([
-          cBuffer      = std::move(buffer),
+          cBuffer      = buffer,
           cBufferSlice = std::move(dstSlice)
         ] (DxvkContext* ctx) mutable {
           ctx->invalidateBuffer(cBuffer, std::move(cBufferSlice));
@@ -494,11 +494,11 @@ namespace dxvk {
     auto layout = pResource->GetSubresourceLayout(formatInfo->aspectMask, Subresource);
 
     if (mapMode == D3D11_COMMON_TEXTURE_MAP_MODE_DIRECT) {
-      Rc<DxvkImage> mappedImage = pResource->GetImage();
+      const auto& mappedImage = pResource->GetImage();
 
       if (MapType == D3D11_MAP_WRITE_DISCARD) {
         EmitCs([
-          cImage = std::move(mappedImage),
+          cImage = mappedImage,
           cStorage = pResource->DiscardStorage()
         ] (DxvkContext* ctx) {
           ctx->invalidateImage(cImage, Rc<DxvkResourceAllocation>(cStorage), VK_IMAGE_LAYOUT_PREINITIALIZED);
@@ -981,10 +981,23 @@ namespace dxvk {
     // bind operation, or otherwise an implicit flush can potentially override them.
     auto& dirtyState = m_state.lazy.bindingsDirty;
 
+    uint32_t dirtyStageMask = 0u;
+
+    for (uint32_t i = 0; i < D3D11ShaderTypeCount; i++) {
+      if (!dirtyState[D3D11ShaderType(i)].empty())
+        dirtyStageMask |= 1u << i;
+    }
+
+    if (!dirtyStageMask) {
+      m_state.lazy.shadersDirty = 0u;
+      return;
+    }
+
     EmitCs<false>([
-      cDirtyState = dirtyState
+      cDirtyState     = dirtyState,
+      cDirtyStageMask = dirtyStageMask
     ] (DxvkContext* ctx) {
-      for (uint32_t i = 0; i < D3D11ShaderTypeCount; i++) {
+      for (uint32_t i : bit::BitMask(cDirtyStageMask)) {
         auto dxStage = D3D11ShaderType(i);
         auto vkStage = GetShaderStage(dxStage);
 
@@ -1030,7 +1043,7 @@ namespace dxvk {
 
     // Since we set the DXVK context bindings to null, any bindings that are null
     // on the D3D context are no longer dirty, so we can clear the respective bits.
-    for (uint32_t i = 0; i < D3D11ShaderTypeCount; i++) {
+    for (uint32_t i : bit::BitMask(dirtyStageMask)) {
       auto stage = D3D11ShaderType(i);
 
       for (uint32_t index : bit::BitMask(dirtyState[stage].cbvMask)) {

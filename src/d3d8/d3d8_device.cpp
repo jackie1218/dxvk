@@ -653,18 +653,8 @@ namespace dxvk {
     // Depth stencil dimensions can not be lower than
     // those of the currently set render target.
     if (m_renderTarget != nullptr && zStencil != nullptr) {
-      D3DSURFACE_DESC rtDesc;
-      res = m_renderTarget->GetDesc(&rtDesc);
-      if (unlikely(FAILED(res)))
-        return res;
-
-      D3DSURFACE_DESC dsDesc;
-      res = zStencil->GetDesc(&dsDesc);
-      if (unlikely(FAILED(res)))
-        return res;
-
-      if (unlikely(dsDesc.Width  < rtDesc.Width
-                || dsDesc.Height < rtDesc.Height))
+      if (unlikely(zStencil->GetWidth()  < m_renderTarget->GetWidth()
+                || zStencil->GetHeight() < m_renderTarget->GetHeight()))
         return D3DERR_INVALIDCALL;
     }
 
@@ -763,20 +753,19 @@ namespace dxvk {
     if (unlikely(m_renderTarget == nullptr))
       return D3DERR_INVALIDCALL;
 
-    D3DSURFACE_DESC rtDesc;
-    HRESULT res = m_renderTarget->GetDesc(&rtDesc);
+    const UINT rtWidth  = m_renderTarget->GetWidth();
+    const UINT rtHeight = m_renderTarget->GetHeight();
 
     // D3D8 will fail when setting a viewport that's outside of the
     // current render target, although this apparently works in D3D9
-    if (likely(SUCCEEDED(res)) &&
-        unlikely(pViewport->X + pViewport->Width  > rtDesc.Width ||
-                 pViewport->Y + pViewport->Height > rtDesc.Height)) {
+    if (unlikely(pViewport->X + pViewport->Width  > rtWidth ||
+                 pViewport->Y + pViewport->Height > rtHeight)) {
       // On Linux/Wine and in windowed mode, we can get in situations
       // where the actual render target dimensions are off by one
       // pixel to what the game sets them to. Allow this corner case
       // to skip the validation, in order to prevent issues.
-      const bool isOnePixelWider  = pViewport->X + pViewport->Width  == rtDesc.Width  + 1;
-      const bool isOnePixelTaller = pViewport->Y + pViewport->Height == rtDesc.Height + 1;
+      const bool isOnePixelWider  = pViewport->X + pViewport->Width  == rtWidth  + 1;
+      const bool isOnePixelTaller = pViewport->Y + pViewport->Height == rtHeight + 1;
 
       if (unlikely(m_presentParams.Windowed && (isOnePixelWider || isOnePixelTaller))) {
         Logger::debug("D3D8Device::SetViewport: Viewport exceeds render target dimensions by one pixel");
@@ -1010,7 +999,7 @@ namespace dxvk {
       }
     }
 
-    if (unlikely(m_textures[Stage] == tex))
+    if (unlikely(!m_texturesDirty.get(Stage) && m_textures[Stage] == tex))
       return D3D_OK;
 
     HRESULT res = GetD3D9()->SetTexture(Stage, D3D8Texture2D::GetD3D9Nullable(tex));
@@ -1018,6 +1007,7 @@ namespace dxvk {
       return res;
 
     m_textures[Stage] = tex;
+    m_texturesDirty.set(Stage, false);
 
     return D3D_OK;
   }
@@ -1114,14 +1104,19 @@ namespace dxvk {
           UINT             VertexStreamZeroStride) {
     D3D8DeviceLock lock = LockDevice();
 
-    // Stream 0 is set to null by this call
-    m_streams[0] = D3D8VBO {nullptr, 0};
-
-    return GetD3D9()->DrawPrimitiveUP(
+    HRESULT res = GetD3D9()->DrawPrimitiveUP(
       static_cast<d3d9::D3DPRIMITIVETYPE>(PrimitiveType),
       PrimitiveCount,
       pVertexStreamZeroData,
       VertexStreamZeroStride);
+
+    if (likely(SUCCEEDED(res) && PrimitiveCount > 0)) {
+      // Stream 0 is set to null by this call
+      m_streams[0] = D3D8VBO {nullptr, 0};
+      m_streamsDirty.set(0, false);
+    }
+
+    return res;
   }
 
   HRESULT STDMETHODCALLTYPE D3D8Device::DrawIndexedPrimitiveUP(
@@ -1135,12 +1130,7 @@ namespace dxvk {
           UINT             VertexStreamZeroStride) {
     D3D8DeviceLock lock = LockDevice();
 
-    // Stream 0 and the index buffer are set to null by this call
-    m_streams[0] = D3D8VBO {nullptr, 0};
-    m_indices = nullptr;
-    m_baseVertexIndex = 0;
-
-    return GetD3D9()->DrawIndexedPrimitiveUP(
+    HRESULT res = GetD3D9()->DrawIndexedPrimitiveUP(
       static_cast<d3d9::D3DPRIMITIVETYPE>(PrimitiveType),
       MinVertexIndex,
       NumVertices,
@@ -1149,6 +1139,17 @@ namespace dxvk {
       static_cast<d3d9::D3DFORMAT>(IndexDataFormat),
       pVertexStreamZeroData,
       VertexStreamZeroStride);
+
+    if (likely(SUCCEEDED(res) && PrimitiveCount > 0 && NumVertices > 0)) {
+      // Stream 0 and the index buffer are set to null by this call
+      m_streams[0] = D3D8VBO {nullptr, 0};
+      m_streamsDirty.set(0, false);
+      m_indices = nullptr;
+      m_indicesDirty = false;
+      m_baseVertexIndex = 0;
+    }
+
+    return res;
   }
 
   HRESULT STDMETHODCALLTYPE D3D8Device::ProcessVertices(
@@ -1194,6 +1195,13 @@ namespace dxvk {
       return m_recorder->SetStreamSource(StreamNumber, pStreamData, Stride);
 
     D3D8VertexBuffer* buffer = static_cast<D3D8VertexBuffer*>(pStreamData);
+    const UINT newStride = likely(buffer != nullptr) ? Stride : m_streams[StreamNumber].stride;
+
+    if (!m_streamsDirty.get(StreamNumber)
+     && m_streams[StreamNumber].buffer == buffer
+     && m_streams[StreamNumber].stride == newStride)
+      return D3D_OK;
+
     HRESULT res = GetD3D9()->SetStreamSource(StreamNumber, D3D8VertexBuffer::GetD3D9Nullable(buffer), 0, Stride);
     if (unlikely(FAILED(res)))
       return res;
@@ -1202,6 +1210,7 @@ namespace dxvk {
     // The previous stride is preserved if pStreamData is NULL
     if (likely(buffer != nullptr))
       m_streams[StreamNumber].stride = Stride;
+    m_streamsDirty.set(StreamNumber, false);
 
     return D3D_OK;
   }
@@ -1241,11 +1250,16 @@ namespace dxvk {
       Logger::warn("D3D8Device::SetIndices: BaseVertexIndex exceeds INT_MAX");
 
     D3D8IndexBuffer* buffer = static_cast<D3D8IndexBuffer*>(pIndexData);
-    HRESULT res = GetD3D9()->SetIndices(D3D8IndexBuffer::GetD3D9Nullable(buffer));
-    if (unlikely(FAILED(res)))
-      return res;
 
-    m_indices = buffer;
+    if (m_indicesDirty || m_indices != buffer) {
+      HRESULT res = GetD3D9()->SetIndices(D3D8IndexBuffer::GetD3D9Nullable(buffer));
+      if (unlikely(FAILED(res)))
+        return res;
+
+      m_indices = buffer;
+      m_indicesDirty = false;
+    }
+
     // used by DrawIndexedPrimitive
     m_baseVertexIndex = BaseVertexIndex;
 
@@ -1486,6 +1500,9 @@ namespace dxvk {
 
     // Check for extra bit that indicates this is not an FVF
     if (!IsFVF(Handle)) {
+      if (m_currentVertexShader == Handle && !m_vertexShaderDirty)
+        return D3D_OK;
+
       D3D8VertexShaderInfo* info = GetVertexShaderInfo(this, Handle);
 
       if (unlikely(!info))
@@ -1493,19 +1510,25 @@ namespace dxvk {
 
       GetD3D9()->SetVertexDeclaration(info->pVertexDecl.ptr());
       res = GetD3D9()->SetVertexShader(info->pVertexShader.ptr());
-      if (unlikely(FAILED(res)))
+      if (unlikely(FAILED(res))) {
+        m_vertexShaderDirty = true;
         return res;
+      }
 
       m_currentVertexShader = Handle;
-    } else if (m_currentVertexShader != Handle) {
+      m_vertexShaderDirty = false;
+    } else if (m_currentVertexShader != Handle || m_vertexShaderDirty) {
       //GetD3D9()->SetVertexDeclaration(nullptr);
       GetD3D9()->SetVertexShader(nullptr);
       res = GetD3D9()->SetFVF(Handle);
-      if (unlikely(FAILED(res)))
+      if (unlikely(FAILED(res))) {
+        m_vertexShaderDirty = true;
         return res;
+      }
 
       // Cache current FVF
       m_currentVertexShader = Handle;
+      m_vertexShaderDirty = false;
     }
 
     return D3D_OK;
@@ -1558,8 +1581,10 @@ namespace dxvk {
       info->declaration.clear();
       info->function.clear();
 
-      if (m_currentVertexShader == Handle)
+      if (m_currentVertexShader == Handle) {
         m_currentVertexShader = 0;
+        m_vertexShaderDirty = true;
+      }
     }
 
     return D3D_OK;
@@ -1673,9 +1698,16 @@ namespace dxvk {
       return m_recorder->SetPixelShader(Handle);
     }
 
+    if (m_currentPixelShader == Handle && !m_pixelShaderDirty)
+      return D3D_OK;
+
     if (!Handle) {
-      m_currentPixelShader = 0;
-      return GetD3D9()->SetPixelShader(nullptr);
+      HRESULT res = GetD3D9()->SetPixelShader(nullptr);
+      if (likely(SUCCEEDED(res))) {
+        m_currentPixelShader = 0;
+        m_pixelShaderDirty = false;
+      }
+      return res;
     }
 
     d3d9::IDirect3DPixelShader9* pPixelShader = GetPixelShaderPtr(this, Handle);
@@ -1689,6 +1721,7 @@ namespace dxvk {
 
     // Cache current pixel shader
     m_currentPixelShader = Handle;
+    m_pixelShaderDirty = false;
 
     return D3D_OK;
   }
@@ -1715,8 +1748,10 @@ namespace dxvk {
 
     m_pixelShaders[GetShaderIndex(Handle)] = nullptr;
 
-    if (m_currentPixelShader == Handle)
+    if (m_currentPixelShader == Handle) {
       m_currentPixelShader = 0;
+      m_pixelShaderDirty = true;
+    }
 
     return D3D_OK;
   }

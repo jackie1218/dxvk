@@ -45,7 +45,7 @@ namespace dxvk {
       return type;
     }
     
-    Rc<DxvkImageView> GetImageView() const {
+    const Rc<DxvkImageView>& GetImageView() const {
       return m_view;
     }
     

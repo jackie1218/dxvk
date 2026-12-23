@@ -384,12 +384,43 @@ namespace dxvk {
       m_renderTarget = nullptr;
       m_depthStencil = nullptr;
 
+      m_texturesDirty.setAll();
+      m_streamsDirty.setAll();
+      m_indicesDirty      = true;
+      m_vertexShaderDirty = true;
+      m_pixelShaderDirty  = true;
+
       m_backBuffers.clear();
       m_backBuffers.resize(m_presentParams.BackBufferCount);
 
       m_autoDepthStencil = nullptr;
 
       m_shadowPerspectiveDivide = false;
+    }
+
+    inline void InvalidateCachedState(const D3D8StateCaptures& captures) {
+      if (captures.flags.test(D3D8CapturedStateFlag::Indices))
+        m_indicesDirty = true;
+
+      if (captures.flags.test(D3D8CapturedStateFlag::VertexBuffers)) {
+        for (DWORD stream = 0; stream < m_streams.size(); stream++) {
+          if (captures.streams.get(stream))
+            m_streamsDirty.set(stream, true);
+        }
+      }
+
+      if (captures.flags.test(D3D8CapturedStateFlag::Textures)) {
+        for (DWORD stage = 0; stage < m_textures.size(); stage++) {
+          if (captures.textures.get(stage))
+            m_texturesDirty.set(stage, true);
+        }
+      }
+
+      if (captures.flags.test(D3D8CapturedStateFlag::VertexShader))
+        m_vertexShaderDirty = true;
+
+      if (captures.flags.test(D3D8CapturedStateFlag::PixelShader))
+        m_pixelShaderDirty = true;
     }
 
     inline void RecreateBackBuffersAndAutoDepthStencil() {
@@ -449,11 +480,14 @@ namespace dxvk {
 
     std::array<Com<D3D8Texture2D, false>, d8caps::MAX_TEXTURE_STAGES> m_textures;
     std::array<D3D8VBO, d8caps::MAX_STREAMS>                          m_streams;
+    bit::bitset<d8caps::MAX_TEXTURE_STAGES>                           m_texturesDirty;
+    bit::bitset<d8caps::MAX_STREAMS>                                  m_streamsDirty;
 
     std::unordered_set<IDirect3DBaseTexture8*> m_validTextures;
 
     Com<D3D8IndexBuffer, false>          m_indices;
     UINT                                 m_baseVertexIndex = 0;
+    bool                                 m_indicesDirty    = false;
 
     std::vector<Com<D3D8Surface, false>> m_backBuffers;
     Com<D3D8Surface, false>              m_autoDepthStencil;
@@ -463,9 +497,11 @@ namespace dxvk {
 
     // can be a FVF or a programmable VS index (marked by D3DFVF_RESERVED0)
     DWORD                                         m_currentVertexShader = 0;
+    bool                                          m_vertexShaderDirty   = false;
     std::vector<D3D8VertexShaderInfo>             m_vertexShaders;
 
     DWORD                                         m_currentPixelShader  = 0;
+    bool                                          m_pixelShaderDirty    = false;
     std::vector<Com<d3d9::IDirect3DPixelShader9>> m_pixelShaders;
 
     D3DDEVTYPE            m_deviceType;

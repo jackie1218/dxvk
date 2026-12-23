@@ -11,6 +11,11 @@ namespace dxvk {
           IDirect3DBaseTexture8*          pTexture,
           Com<d3d9::IDirect3DSurface9>&&  pSurface)
     : D3D8SurfaceBase (pDevice, Pool, std::move(pSurface), pTexture) {
+    d3d9::D3DSURFACE_DESC desc;
+    if (likely(GetD3D9() != nullptr && SUCCEEDED(GetD3D9()->GetDesc(&desc)))) {
+      m_width  = desc.Width;
+      m_height = desc.Height;
+    }
   }
 
   // A surface does not need to be attached to a texture

@@ -74,31 +74,59 @@ namespace dxvk {
 
 
   void DxvkDescriptorCopyWorker::processBlock(Block& block) {
-    // Local memory for uniform buffers descriptors in each set
-    std::array<DxvkDescriptor, MaxNumUniformBufferSlots> scratchDescriptors;
+    static_assert(BufferBatchSize >= MaxNumUniformBufferSlots);
 
     DxvkDescriptorCopy e = { };
     e.descriptors = block.descriptors.data();
     e.buffers = block.buffers.data();
 
-    for (uint32_t i = 0u; i < block.rangeCount; i++) {
-      const auto& range = block.ranges[i];
+    uint32_t rangeIndex = 0u;
 
-      m_writeBufferDescriptorsFn(this,
-        scratchDescriptors.data(), range.bufferCount, e.buffers);
+    while (rangeIndex < block.rangeCount) {
+      // Batch buffer descriptor writes across consecutive ranges to minimize API call overhead
+      uint32_t batchStart = rangeIndex;
+      uint32_t batchBufferCount = 0u;
 
-      for (uint32_t j = 0u; j < range.bufferCount; j++)
-        e.descriptors[e.buffers[j].indexInSet] = &scratchDescriptors[j];
+      while (rangeIndex < block.rangeCount) {
+        uint32_t nextBufferCount = block.ranges[rangeIndex].bufferCount;
 
-      range.layout->update(range.descriptorMemory, e.descriptors);
+        if (batchBufferCount && batchBufferCount + nextBufferCount > BufferBatchSize)
+          break;
 
-      e.descriptors += range.descriptorCount;
-      e.buffers += range.bufferCount;
+        batchBufferCount += nextBufferCount;
+        rangeIndex += 1u;
+      }
+
+      if (batchBufferCount) {
+        m_writeBufferDescriptorsFn(this,
+          m_scratchDescriptors.data(), batchBufferCount, e.buffers);
+      }
+
+      uint32_t scratchOffset = 0u;
+
+      for (uint32_t i = batchStart; i < rangeIndex; i++) {
+        const auto& range = block.ranges[i];
+
+        for (uint32_t j = 0u; j < range.bufferCount; j++)
+          e.descriptors[e.buffers[j].indexInSet] = &m_scratchDescriptors[scratchOffset + j];
+
+        range.layout->update(range.descriptorMemory, e.descriptors);
+
+        e.descriptors += range.descriptorCount;
+        e.buffers += range.bufferCount;
+        scratchOffset += range.bufferCount;
+      }
     }
 
-    // Reset entire block to avoid stale descriptors if
-    // anything goes wrong; may improve debuggability.
-    block = Block();
+    // Reset block counters; only zero-fill the entire block when debug
+    // flags are enabled to avoid stale descriptors during debugging.
+    if (unlikely(!m_device->debugFlags().isClear())) {
+      block = Block();
+    } else {
+      block.descriptorCount = 0u;
+      block.bufferCount = 0u;
+      block.rangeCount = 0u;
+    }
   }
 
 
@@ -135,47 +163,45 @@ namespace dxvk {
 
 
   void DxvkDescriptorCopyWorker::writeBufferDescriptorsGeneric(
-    const DxvkDescriptorCopyWorker* worker,
+          DxvkDescriptorCopyWorker* worker,
           DxvkDescriptor*           descriptors,
           uint32_t                  bufferCount,
     const DxvkDescriptorCopyBuffer* bufferInfos) {
     // Batch API calls to avoid overhead, especially on 32-bit
-    constexpr size_t MaxWrites = 32u;
+    constexpr uint32_t MaxWrites = BufferBatchSize;
 
-    small_vector<VkHostAddressRangeEXT, MaxWrites> hostRanges;
-    small_vector<VkDeviceAddressRangeEXT, MaxWrites> bufferRanges;
-    small_vector<VkResourceDescriptorInfoEXT, MaxWrites> writes;
+    uint32_t offset = 0u;
 
-    for (uint32_t i = 0u; i < bufferCount; i++) {
-      auto& buffer = bufferInfos[i];
+    while (offset < bufferCount) {
+      uint32_t count = std::min(bufferCount - offset, MaxWrites);
 
-      hostRanges.push_back(descriptors[i].getHostAddressRange());
+      for (uint32_t i = 0u; i < count; i++) {
+        const auto& buffer = bufferInfos[offset + i];
 
-      auto& bufferRange = bufferRanges.emplace_back();
-      bufferRange.address = buffer.gpuAddress;
-      bufferRange.size = buffer.size;
+        worker->m_hostRanges[i] = descriptors[offset + i].getHostAddressRange();
 
-      auto& write = writes.emplace_back();
-      write.sType = VK_STRUCTURE_TYPE_RESOURCE_DESCRIPTOR_INFO_EXT;
-      write.type = VkDescriptorType(buffer.descriptorType);
+        auto& bufferRange = worker->m_bufferRanges[i];
+        bufferRange.address = buffer.gpuAddress;
+        bufferRange.size = buffer.size;
 
-      if (buffer.size)
-        write.data.pAddressRange = &bufferRange;
+        auto& write = worker->m_writes[i];
+        write = { VK_STRUCTURE_TYPE_RESOURCE_DESCRIPTOR_INFO_EXT };
+        write.type = VkDescriptorType(buffer.descriptorType);
 
-      if (writes.size() == MaxWrites || i + 1u == bufferCount) {
-        worker->m_vkd->vkWriteResourceDescriptorsEXT(worker->m_vkd->device(),
-          writes.size(), writes.data(), hostRanges.data());
-
-        hostRanges.clear();
-        bufferRanges.clear();
-        writes.clear();
+        if (buffer.size)
+          write.data.pAddressRange = &bufferRange;
       }
+
+      worker->m_vkd->vkWriteResourceDescriptorsEXT(worker->m_vkd->device(),
+        count, worker->m_writes.data(), worker->m_hostRanges.data());
+
+      offset += count;
     }
   }
 
 
   void DxvkDescriptorCopyWorker::writeBufferDescriptorsGetDescriptorExt(
-    const DxvkDescriptorCopyWorker* worker,
+          DxvkDescriptorCopyWorker* worker,
           DxvkDescriptor*           descriptors,
           uint32_t                  bufferCount,
     const DxvkDescriptorCopyBuffer* bufferInfos) {
@@ -202,7 +228,7 @@ namespace dxvk {
 
 
   void DxvkDescriptorCopyWorker::writeBufferDescriptorsSteamDeck(
-    const DxvkDescriptorCopyWorker* worker,
+          DxvkDescriptorCopyWorker* worker,
           DxvkDescriptor*           descriptors,
           uint32_t                  bufferCount,
     const DxvkDescriptorCopyBuffer* bufferInfos) {

@@ -132,6 +132,8 @@ namespace dxvk {
 
   private:
 
+    void CaptureD3D8State();
+
     D3D8Device*                     m_device = nullptr;
     Com<d3d9::IDirect3DStateBlock9> m_stateBlock;
 

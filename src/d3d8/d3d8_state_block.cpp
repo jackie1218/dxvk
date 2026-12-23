@@ -34,9 +34,10 @@ namespace dxvk {
     m_state.textures.fill(nullptr);
     m_state.streams.fill(D3D8VBOP());
 
-    // Automatically capture state on creation via D3D8Device::CreateStateBlock.
+    // Automatically capture D3D8 state on creation via D3D8Device::CreateStateBlock.
+    // D3D9 state was already captured by IDirect3DDevice9::CreateStateBlock.
     if (Type != D3D8StateBlockType::None)
-      Capture();
+      CaptureD3D8State();
   }
 
   // Construct a state block without a D3D9 object
@@ -53,10 +54,7 @@ namespace dxvk {
     }
   }
 
-  HRESULT D3D8StateBlock::Capture() {
-    if (unlikely(m_stateBlock == nullptr))
-      return D3DERR_INVALIDCALL;
-
+  void D3D8StateBlock::CaptureD3D8State() {
     if (m_captures.flags.test(D3D8CapturedStateFlag::Indices)) {
       m_state.baseVertexIndex = m_device->m_baseVertexIndex;
       m_state.indices = m_device->m_indices.ptr();
@@ -89,6 +87,13 @@ namespace dxvk {
 
     if (m_captures.flags.test(D3D8CapturedStateFlag::PixelShader))
       m_device->GetPixelShader(&m_state.pixelShaderHandle);
+  }
+
+  HRESULT D3D8StateBlock::Capture() {
+    if (unlikely(m_stateBlock == nullptr))
+      return D3DERR_INVALIDCALL;
+
+    CaptureD3D8State();
 
     return m_stateBlock->Capture();
   }
@@ -98,6 +103,10 @@ namespace dxvk {
       return D3DERR_INVALIDCALL;
 
     HRESULT res = m_stateBlock->Apply();
+
+    // m_stateBlock->Apply() mutates D3D9 state directly behind D3D8's caches,
+    // so invalidate captured slots before re-applying D3D8 state.
+    m_device->InvalidateCachedState(m_captures);
 
     if (m_captures.flags.test(D3D8CapturedStateFlag::Indices))
       m_device->SetIndices(m_state.indices, m_state.baseVertexIndex);

@@ -83,7 +83,7 @@ namespace dxvk {
     }
 
     ULONG STDMETHODCALLTYPE AddRef() {
-      uint32_t refCount = this->m_refCount++;
+      uint32_t refCount = this->m_refCount.fetch_add(1u, std::memory_order_relaxed);
       if (unlikely(!refCount)) {
         this->AddRefPrivate();
         this->GetParentInterface()->AddRef();
@@ -93,8 +93,9 @@ namespace dxvk {
     }
     
     ULONG STDMETHODCALLTYPE Release() {
-      uint32_t refCount = --this->m_refCount;
+      uint32_t refCount = this->m_refCount.fetch_sub(1u, std::memory_order_release) - 1u;
       if (unlikely(!refCount)) {
+        std::atomic_thread_fence(std::memory_order_acquire);
         auto* parent = this->GetParentInterface();
         this->ReleasePrivate();
         parent->Release();
@@ -108,10 +109,8 @@ namespace dxvk {
   class D3D11StateObject : public D3D11DeviceObject<Base> {
     using Container = D3D11StateObjectSet<Self>;
 
-    constexpr static uint32_t AddRefValue = 1u;
-    constexpr static uint32_t ReleaseShift = 16u;
-    constexpr static uint32_t ReleaseValue = 1u << ReleaseShift;
-    constexpr static uint32_t RefMask = ReleaseValue - 1u;
+    constexpr static uint64_t ReleaseDelta = (1ull << 32) - 1ull;
+    constexpr static uint64_t RefCountMask = 0xFFFFFFFFull;
   public:
 
     D3D11StateObject(D3D11Device* pDevice, Container* pContainer)
@@ -120,7 +119,7 @@ namespace dxvk {
     }
 
     ULONG STDMETHODCALLTYPE AddRef() {
-      uint32_t refCount = m_refCount.fetch_add(1u);
+      uint32_t refCount = m_refCount.fetch_add(1u, std::memory_order_relaxed);
 
       if (unlikely(!refCount)) {
         AddRefPrivate();
@@ -131,9 +130,10 @@ namespace dxvk {
     }
 
     ULONG STDMETHODCALLTYPE Release() {
-      uint32_t refCount = m_refCount.fetch_sub(1u) - 1u;
+      uint32_t refCount = m_refCount.fetch_sub(1u, std::memory_order_release) - 1u;
 
       if (unlikely(!refCount)) {
+        std::atomic_thread_fence(std::memory_order_acquire);
         ID3D11Device* device = this->GetParentInterface();
         ReleasePrivate();
         device->Release();
@@ -144,8 +144,8 @@ namespace dxvk {
 
     void AddRefPrivate() {
       // Since state objects manage themselves inside a look-up table, we need to
-      // atomically count both release and addrefs to support the following sequence
-      // of events:
+      // atomically track both live refcount and release version to support the
+      // following sequence of events:
       // - Thread 0: Calls StateObjectSet::Create and takes lock
       // - Thread 1: Calls StateObjectSet::Destroy, is now blocked
       // - Thread 0: StateObjectSet::Create returns
@@ -154,32 +154,26 @@ namespace dxvk {
       // - Thread 1: Gets unblocked
       // - Thread 1: StateObjectSet::Destroy returns
       // In this scenario, only one thread can safely destroy the object.
-      uint32_t expected = m_refPrivate.load();
-      uint32_t desired;
-
-      do {
-        desired = ((expected + 1u) & RefMask) | (expected & ~RefMask);
-      } while (!m_refPrivate.compare_exchange_strong(expected, desired));
+      // Upper 32 bits store the release version and lower 32 bits store the
+      // live private refcount.
+      m_refPrivate.fetch_add(1ull, std::memory_order_relaxed);
     }
 
     void ReleasePrivate() {
-      uint32_t refCount = m_refPrivate.fetch_add(ReleaseValue) + ReleaseValue;
+      uint64_t refCount = m_refPrivate.fetch_add(ReleaseDelta, std::memory_order_acq_rel) + ReleaseDelta;
 
-      uint32_t addRefCount = (refCount & RefMask) / AddRefValue;
-      uint32_t releaseCount = (refCount & ~RefMask) / ReleaseValue;
-
-      if (unlikely(addRefCount == releaseCount))
+      if (unlikely(!(refCount & RefCountMask)))
         m_container->Destroy(static_cast<Self*>(this), refCount);
     }
 
-    BOOL IsCurrent(uint32_t version) {
-      return m_refPrivate.load() == version;
+    BOOL IsCurrent(uint64_t version) {
+      return m_refPrivate.load(std::memory_order_acquire) == version;
     }
 
   private:
 
     std::atomic<uint32_t> m_refCount = { 0u };
-    std::atomic<uint32_t> m_refPrivate = { 0u };
+    std::atomic<uint64_t> m_refPrivate = { 0ull };
     Container*            m_container = nullptr;
     
   };

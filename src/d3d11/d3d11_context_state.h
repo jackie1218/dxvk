@@ -176,6 +176,8 @@ namespace dxvk {
       for (uint32_t i = 0; i < maxVbCount; i++)
         vertexBuffers[i] = D3D11VertexBufferBinding();
 
+      maxVbCount = 0;
+
       indexBuffer = D3D11IndexBufferBinding();
     }
   };

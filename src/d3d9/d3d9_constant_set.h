@@ -30,13 +30,21 @@ namespace dxvk {
     uint32_t bConsts[1];
   };
 
+  enum D3D9ConstantDirtyBit : uint8_t {
+    D3D9ConstantDirtyStatic  = 1u << 0u,
+    D3D9ConstantDirtyDynamic = 1u << 1u,
+    D3D9ConstantDirtyAll     = D3D9ConstantDirtyStatic | D3D9ConstantDirtyDynamic,
+  };
+
   struct D3D9ConstantSets {
-    D3D9ConstantLayout        layout;
-    D3D9ShaderConstantsInfo   shaderConstantsInfo;
-    bool                      dirty = true;
-    uint32_t                  changedFloatCount = 0u;
-    uint32_t                  changedIntCount   = 0u;
-    uint32_t                  changedBoolCount  = 0u;
+    static inline const D3D9ShaderConstantsInfo EmptyConstantsInfo = {};
+
+    D3D9ConstantLayout              layout;
+    const D3D9ShaderConstantsInfo*  shaderConstantsInfo = &EmptyConstantsInfo;
+    uint8_t                         dirtyMask = D3D9ConstantDirtyAll;
+    uint32_t                        changedFloatCount = 0u;
+    uint32_t                        changedIntCount   = 0u;
+    uint32_t                        changedBoolCount  = 0u;
   };
 
 }

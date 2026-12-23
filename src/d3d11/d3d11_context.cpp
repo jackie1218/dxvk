@@ -203,23 +203,26 @@ namespace dxvk {
     Com<ID3D11RenderTargetView> qiRtv;
     Com<ID3D11UnorderedAccessView> qiUav;
 
-    pResourceView->QueryInterface(IID_PPV_ARGS(&qiDsv));
-    pResourceView->QueryInterface(IID_PPV_ARGS(&qiRtv));
-    pResourceView->QueryInterface(IID_PPV_ARGS(&qiUav));
+    bool isAttachment = false;
+    const Rc<DxvkImageView>* view = nullptr;
 
-    auto dsv = static_cast<D3D11DepthStencilView*>(qiDsv.ptr());
-    auto rtv = static_cast<D3D11RenderTargetView*>(qiRtv.ptr());
-    auto uav = static_cast<D3D11UnorderedAccessView*>(qiUav.ptr());
+    if (SUCCEEDED(pResourceView->QueryInterface(IID_PPV_ARGS(&qiDsv)))) {
+      auto dsv = static_cast<D3D11DepthStencilView*>(qiDsv.ptr());
+      view = &dsv->GetImageView();
+      isAttachment = true;
+    } else if (SUCCEEDED(pResourceView->QueryInterface(IID_PPV_ARGS(&qiRtv)))) {
+      auto rtv = static_cast<D3D11RenderTargetView*>(qiRtv.ptr());
+      if (rtv->GetBufferView())
+        return;
 
-    if (rtv && rtv->GetBufferView())
-      return;
+      view = &rtv->GetImageView();
+      isAttachment = true;
+    } else if (SUCCEEDED(pResourceView->QueryInterface(IID_PPV_ARGS(&qiUav)))) {
+      auto uav = static_cast<D3D11UnorderedAccessView*>(qiUav.ptr());
+      view = &uav->GetImageView();
+    }
 
-    Rc<DxvkImageView> view;
-    if (dsv) view = dsv->GetImageView();
-    if (rtv) view = rtv->GetImageView();
-    if (uav) view = uav->GetImageView();
-
-    if (view == nullptr)
+    if (!view || *view == nullptr)
       return;
 
     // Get information about underlying resource
@@ -229,7 +232,7 @@ namespace dxvk {
     uint32_t mipCount = GetCommonTexture(resource.ptr())->Desc()->MipLevels;
 
     // Discard mip levels one by one
-    VkImageSubresourceRange sr = view->subresources();
+    VkImageSubresourceRange sr = (*view)->subresources();
 
     for (uint32_t layer = 0; layer < sr.layerCount; layer++) {
       for (uint32_t mip = 0; mip < sr.levelCount; mip++) {
@@ -238,8 +241,8 @@ namespace dxvk {
       }
     }
 
-    if (rtv || dsv) {
-      EmitCs([cView = view] (DxvkContext* ctx) {
+    if (isAttachment) {
+      EmitCs([cView = *view] (DxvkContext* ctx) {
         DxvkAttachment attachment = {};
         attachment.view = cView;
 
@@ -428,7 +431,7 @@ namespace dxvk {
     if (!buf || !uav)
       return;
 
-    auto counterView = uav->GetCounterView();
+    const auto& counterView = uav->GetCounterView();
 
     if (counterView == nullptr)
       return;
@@ -635,8 +638,8 @@ namespace dxvk {
     if (!uav)
       return;
 
-    auto imgView = uav->GetImageView();
-    auto bufView = uav->GetBufferView();
+    const auto& imgView = uav->GetImageView();
+    const auto& bufView = uav->GetBufferView();
 
     const DxvkFormatInfo* info = nullptr;
     if (imgView != nullptr) info = imgView->formatInfo();
@@ -656,7 +659,7 @@ namespace dxvk {
     if (uav->GetResourceType() == D3D11_RESOURCE_DIMENSION_BUFFER) {
       EmitCs([
         cClearValue = clearValue,
-        cDstView    = std::move(bufView)
+        cDstView    = bufView
       ] (DxvkContext* ctx) {
         ctx->clearBufferView(
           cDstView, 0,
@@ -666,7 +669,7 @@ namespace dxvk {
     } else {
       EmitCs([
         cClearValue = clearValue,
-        cDstView    = std::move(imgView)
+        cDstView    = imgView
       ] (DxvkContext* ctx) {
         ctx->clearImageView(cDstView,
           VkOffset3D { 0, 0, 0 },
@@ -747,43 +750,37 @@ namespace dxvk {
     Com<ID3D11UnorderedAccessView> qiUav;
     Com<ID3D11VideoProcessorOutputView> qiVov;
 
-    pView->QueryInterface(IID_PPV_ARGS(&qiDsv));
-    pView->QueryInterface(IID_PPV_ARGS(&qiRtv));
-    pView->QueryInterface(IID_PPV_ARGS(&qiUav));
-    pView->QueryInterface(IID_PPV_ARGS(&qiVov));
-
-    auto dsv = static_cast<D3D11DepthStencilView*>(qiDsv.ptr());
-    auto rtv = static_cast<D3D11RenderTargetView*>(qiRtv.ptr());
-    auto uav = static_cast<D3D11UnorderedAccessView*>(qiUav.ptr());
-    auto vov = static_cast<D3D11VideoProcessorOutputView*>(qiVov.ptr());
-
     // Retrieve underlying resource view
-    if (dsv) {
-      Rc<DxvkImageView> imgView = dsv->GetImageView();
+    if (SUCCEEDED(pView->QueryInterface(IID_PPV_ARGS(&qiDsv)))) {
+      auto dsv = static_cast<D3D11DepthStencilView*>(qiDsv.ptr());
+      const auto& imgView = dsv->GetImageView();
 
       if (imgView)
-        ClearImageView(std::move(imgView), Color, pRect, NumRects);
-    } else if (rtv) {
-      Rc<DxvkImageView> imgView = rtv->GetImageView();
-      Rc<DxvkBufferView> bufView = rtv->GetBufferView();
+        ClearImageView(imgView, Color, pRect, NumRects);
+    } else if (SUCCEEDED(pView->QueryInterface(IID_PPV_ARGS(&qiRtv)))) {
+      auto rtv = static_cast<D3D11RenderTargetView*>(qiRtv.ptr());
 
-      if (bufView) {
+      if (rtv->GetBufferView()) {
         Logger::err("D3D11: ClearView on buffer RTV not supported.");
         return;
       }
 
-      if (imgView)
-        ClearImageView(std::move(imgView), Color, pRect, NumRects);
-    } else if (uav) {
-      Rc<DxvkImageView> imgView = uav->GetImageView();
-      Rc<DxvkBufferView> bufView = uav->GetBufferView();
+      const auto& imgView = rtv->GetImageView();
 
       if (imgView)
-        ClearImageView(std::move(imgView), Color, pRect, NumRects);
+        ClearImageView(imgView, Color, pRect, NumRects);
+    } else if (SUCCEEDED(pView->QueryInterface(IID_PPV_ARGS(&qiUav)))) {
+      auto uav = static_cast<D3D11UnorderedAccessView*>(qiUav.ptr());
+      const auto& imgView = uav->GetImageView();
+      const auto& bufView = uav->GetBufferView();
+
+      if (imgView)
+        ClearImageView(imgView, Color, pRect, NumRects);
 
       if (bufView)
-        ClearBufferView(std::move(bufView), Color, pRect, NumRects);
-    } else if (vov) {
+        ClearBufferView(bufView, Color, pRect, NumRects);
+    } else if (SUCCEEDED(pView->QueryInterface(IID_PPV_ARGS(&qiVov)))) {
+      auto vov = static_cast<D3D11VideoProcessorOutputView*>(qiVov.ptr());
       auto views = vov->GetCommon().GetViews();
       auto shadow = vov->GetCommon().GetShadow();
 
@@ -2350,10 +2347,10 @@ namespace dxvk {
     }
 
     if (BlendFactor != nullptr) {
-      for (uint32_t i = 0; i < 4; i++)
-        m_state.om.blendFactor[i] = BlendFactor[i];
-
-      ApplyBlendFactor();
+      if (std::memcmp(m_state.om.blendFactor, BlendFactor, sizeof(m_state.om.blendFactor)) != 0) {
+        std::memcpy(m_state.om.blendFactor, BlendFactor, sizeof(m_state.om.blendFactor));
+        ApplyBlendFactor();
+      }
     }
   }
 
@@ -2629,23 +2626,26 @@ namespace dxvk {
     const UINT*                             pOffsets) {
     D3D10DeviceLock lock = LockContext();
 
-    for (uint32_t i = 0; i < NumBuffers; i++) {
-      D3D11Buffer* buffer = static_cast<D3D11Buffer*>(ppSOTargets[i]);
-      UINT         offset = pOffsets != nullptr ? pOffsets[i] : 0;
-
-      m_state.so.targets[i].buffer = buffer;
-      m_state.so.targets[i].offset = offset;
-    }
-
-    for (uint32_t i = NumBuffers; i < D3D11_SO_BUFFER_SLOT_COUNT; i++) {
-      m_state.so.targets[i].buffer = nullptr;
-      m_state.so.targets[i].offset = 0;
-    }
+    if (NumBuffers > D3D11_SO_BUFFER_SLOT_COUNT)
+      NumBuffers = D3D11_SO_BUFFER_SLOT_COUNT;
 
     for (uint32_t i = 0; i < D3D11_SO_BUFFER_SLOT_COUNT; i++) {
-      BindXfbBuffer(i,
-        m_state.so.targets[i].buffer.ptr(),
-        m_state.so.targets[i].offset);
+      D3D11Buffer* oldBuffer = m_state.so.targets[i].buffer.ptr();
+      D3D11Buffer* newBuffer = (i < NumBuffers && ppSOTargets != nullptr)
+        ? static_cast<D3D11Buffer*>(ppSOTargets[i])
+        : nullptr;
+      UINT offset = (i < NumBuffers && pOffsets != nullptr)
+        ? pOffsets[i]
+        : 0u;
+
+      if (oldBuffer != newBuffer || (newBuffer != nullptr && offset != ~0u)) {
+        m_state.so.targets[i].buffer = newBuffer;
+        m_state.so.targets[i].offset = offset;
+
+        BindXfbBuffer(i, newBuffer, offset);
+      } else {
+        m_state.so.targets[i].offset = offset;
+      }
     }
   }
 
@@ -2948,7 +2948,38 @@ namespace dxvk {
     // Lookup table in case the app tries to bind the same
     // page multiple times. We should resolve that here and
     // only consider the last bind to any given page.
-    std::vector<uint32_t> bindIndices(pageTable->getPageCount(), ~0u);
+    uint32_t pageCount = pageTable->getPageCount();
+    uint64_t estimatedTiles = 0u;
+
+    if (pRegionSizes) {
+      for (uint32_t i = 0u; i < NumRegions; i++)
+        estimatedTiles += pRegionSizes[i].NumTiles;
+    } else {
+      estimatedTiles = pRegionCoordinates
+        ? uint64_t(NumRegions)
+        : uint64_t(NumRegions) * uint64_t(pageCount);
+    }
+
+    if (pRangeTileCounts) {
+      uint64_t rangeTiles = 0u;
+
+      for (uint32_t i = 0u; i < NumRanges; i++)
+        rangeTiles += pRangeTileCounts[i];
+
+      estimatedTiles = std::min(estimatedTiles, rangeTiles);
+    }
+
+    constexpr uint64_t LinearDedupThreshold = 16u;
+    bool useLinearDedup = estimatedTiles <= LinearDedupThreshold;
+    bool useDenseTable = !useLinearDedup && (estimatedTiles >= pageCount / 4u || pageCount <= 1024u);
+
+    std::vector<uint32_t> bindIndices;
+    std::unordered_map<uint32_t, uint32_t> bindIndexMap;
+
+    if (useDenseTable)
+      bindIndices.assign(pageCount, ~0u);
+    else if (!useLinearDedup)
+      bindIndexMap.reserve(size_t(std::min<uint64_t>(estimatedTiles, pageCount)));
 
     // This function allows pretty much every parameter to be nullptr
     // in some way, so initialize some defaults as necessary
@@ -2957,7 +2988,7 @@ namespace dxvk {
 
     if (!pRegionSizes) {
       regionSize.NumTiles = pRegionCoordinates
-        ? 1 : pageTable->getPageCount();
+        ? 1 : pageCount;
     }
 
     uint32_t rangeFlag = 0u;
@@ -3029,11 +3060,38 @@ namespace dxvk {
 
         // Add bind info to the bind list, overriding
         // any existing bind for the same resource page
-        if (resourceTile < pageTable->getPageCount()) {
-          if (bindIndices[resourceTile] < bindInfo.binds.size())
-            bindInfo.binds[bindIndices[resourceTile]] = bind;
-          else
-            bindInfo.binds.push_back(bind);
+        if (resourceTile < pageCount) {
+          if (useLinearDedup) {
+            bool updated = false;
+
+            for (auto& existing : bindInfo.binds) {
+              if (existing.dstPage == resourceTile) {
+                existing = bind;
+                updated = true;
+                break;
+              }
+            }
+
+            if (!updated)
+              bindInfo.binds.push_back(bind);
+          } else if (useDenseTable) {
+            uint32_t& bindIndex = bindIndices[resourceTile];
+
+            if (bindIndex < bindInfo.binds.size()) {
+              bindInfo.binds[bindIndex] = bind;
+            } else {
+              bindIndex = uint32_t(bindInfo.binds.size());
+              bindInfo.binds.push_back(bind);
+            }
+          } else {
+            auto [iter, inserted] = bindIndexMap.emplace(
+              resourceTile, uint32_t(bindInfo.binds.size()));
+
+            if (inserted)
+              bindInfo.binds.push_back(bind);
+            else
+              bindInfo.binds[iter->second] = bind;
+          }
         }
       }
 
@@ -3612,7 +3670,7 @@ namespace dxvk {
 
     if (pShaderModule) {
       auto buffer = pShaderModule->GetIcb();
-      auto shader = pShaderModule->GetShader();
+      const auto& shader = pShaderModule->GetShader();
 
       if (unlikely(shader->needsCompile()))
         m_device->requestCompileShader(shader);
@@ -3630,7 +3688,7 @@ namespace dxvk {
 
       EmitCs([
         cBuffer = std::move(buffer),
-        cShader = std::move(shader)
+        cShader = shader
       ] (DxvkContext* ctx) mutable {
         constexpr VkShaderStageFlagBits stage = GetShaderStage(ShaderStage);
 
@@ -4639,7 +4697,7 @@ namespace dxvk {
     return DirtyBindingGeneric(ShaderStage,
       m_state.lazy.bindingsUsed[ShaderStage].srvMask[idx],
       m_state.lazy.bindingsDirty[ShaderStage].srvMask[idx],
-      uint64_t(1u) << Slot, IsNull);
+      uint64_t(1u) << (Slot % 64u), IsNull);
   }
 
 
@@ -4800,14 +4858,14 @@ namespace dxvk {
       D3D11CommonTexture* texture = GetCommonTexture(resource.ptr());
 
       if (texture) {
-        Rc<DxvkImage> image = texture->GetImage();
+        const auto& image = texture->GetImage();
 
         DxvkGlobalPipelineBarrier result;
         result.stages = image->info().stages;
         result.access = image->info().access;
         return result;
       } else {
-        Rc<DxvkBuffer> buffer = static_cast<D3D11Buffer*>(resource.ptr())->GetBuffer();
+        const auto& buffer = static_cast<D3D11Buffer*>(resource.ptr())->GetBuffer();
 
         if (buffer == nullptr)
           return DxvkGlobalPipelineBarrier();
@@ -4948,8 +5006,8 @@ namespace dxvk {
           auto ctrSlotId = D3D11ShaderResourceMapping::computeUavCounterBinding(programType, 0);
 
           for (uint32_t j = 0; j < cUsedBindings.stages[i].uavCount; j++) {
-            ctx->bindResourceImageView(stages, uavSlotId, nullptr);
-            ctx->bindResourceBufferView(stages, ctrSlotId, nullptr);
+            ctx->bindResourceImageView(stages, uavSlotId + j, nullptr);
+            ctx->bindResourceBufferView(stages, ctrSlotId + j, nullptr);
           }
         }
       }
@@ -5086,7 +5144,7 @@ namespace dxvk {
     if (!pView || !pView->HasBindFlag(D3D11_BIND_UNORDERED_ACCESS))
       return;
 
-    for (uint32_t i = 0; i < m_state.om.maxUav; i++) {
+    for (uint32_t i = m_state.om.minUav; i < m_state.om.maxUav; i++) {
       if (CheckViewOverlap(pView, m_state.om.uavs[i].ptr())) {
         m_state.om.uavs[i] = nullptr;
 
@@ -5560,7 +5618,7 @@ namespace dxvk {
       for (uint32_t i = 0; !hazard && i < m_state.om.maxRtv; i++)
         hazard = CheckViewOverlap(pView, m_state.om.rtvs[i].ptr());
 
-      for (uint32_t i = 0; !hazard && i < m_state.om.maxUav; i++)
+      for (uint32_t i = m_state.om.minUav; !hazard && i < m_state.om.maxUav; i++)
         hazard = CheckViewOverlap(pView, m_state.om.uavs[i].ptr());
     }
 
@@ -5872,20 +5930,20 @@ namespace dxvk {
           UINT                              NumViews,
           ID3D11RenderTargetView* const*    ppRenderTargetViews,
           ID3D11DepthStencilView*           pDepthStencilView) {
-    Rc<DxvkImageView> refView;
+    const DxvkImageView* refView = nullptr;
 
     VkExtent3D dsvExtent = { 0u, 0u, 0u };
     VkExtent3D rtvExtent = { 0u, 0u, 0u };
 
     if (pDepthStencilView != nullptr) {
       refView = static_cast<D3D11DepthStencilView*>(
-        pDepthStencilView)->GetImageView();
+        pDepthStencilView)->GetImageView().ptr();
       dsvExtent = refView->mipLevelExtent(0);
     }
 
     for (uint32_t i = 0; i < NumViews; i++) {
       if (ppRenderTargetViews[i] != nullptr) {
-        auto curView = static_cast<D3D11RenderTargetView*>(
+        const auto& curView = static_cast<D3D11RenderTargetView*>(
           ppRenderTargetViews[i])->GetImageView();
 
         if (!rtvExtent.width)
@@ -5912,7 +5970,7 @@ namespace dxvk {
         } else {
           // Set reference view. All remaining views
           // must be compatible to the reference view.
-          refView = curView;
+          refView = curView.ptr();
         }
       }
     }

@@ -246,7 +246,7 @@ namespace dxvk {
      * \brief The DXVK image
      * \returns The DXVK image
      */
-    Rc<DxvkImage> GetImage() const {
+    const Rc<DxvkImage>& GetImage() const {
       return m_image;
     }
     

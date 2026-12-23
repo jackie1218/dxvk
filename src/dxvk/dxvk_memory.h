@@ -1196,8 +1196,8 @@ namespace dxvk {
      * \brief Checks whether resource list is empty
      * \returns \c true if the list is empty
      */
-    bool empty() {
-      return m_entries.empty();
+    bool empty() const {
+      return !m_entryCount.load(std::memory_order_acquire);
     }
 
   private:
@@ -1213,6 +1213,7 @@ namespace dxvk {
     };
 
     dxvk::mutex                 m_mutex;
+    std::atomic<uint32_t>       m_entryCount = { 0u };
 
     std::map<
       DxvkResourceMemoryInfo,

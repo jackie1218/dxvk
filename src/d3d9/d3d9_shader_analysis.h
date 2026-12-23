@@ -2,6 +2,7 @@
 
 #include "d3d9_constant_copy.h"
 
+#include "../util/util_bit.h"
 #include "../util/util_vector.h"
 #include "../util/util_small_vector.h"
 
@@ -12,6 +13,7 @@
 
 #include <vulkan/vulkan.h>
 
+#include <cstring>
 #include <vector>
 
 namespace dxvk {
@@ -35,6 +37,33 @@ struct D3D9ShaderConstantsInfo {
   uint32_t boolCount  = 0u;
 
   uint32_t boolMask = 0u;
+  uint16_t intMask  = 0u;
+
+  bit::bitset<256> floatMask;
+
+  bool testFloatRange(uint32_t start, uint32_t end) const {
+    uint32_t dwords[8];
+    std::memcpy(dwords, &floatMask, sizeof(dwords));
+
+    uint32_t firstWord = start / 32u;
+    uint32_t lastWord  = (end - 1u) / 32u;
+
+    uint32_t firstMask = ~0u << (start % 32u);
+    uint32_t lastMask  = ~0u >> (31u - ((end - 1u) % 32u));
+
+    if (firstWord == lastWord)
+      return (dwords[firstWord] & firstMask & lastMask) != 0u;
+
+    if ((dwords[firstWord] & firstMask) != 0u)
+      return true;
+
+    for (uint32_t w = firstWord + 1u; w < lastWord; w++) {
+      if (dwords[w] != 0u)
+        return true;
+    }
+
+    return (dwords[lastWord] & lastMask) != 0u;
+  }
 };
 
 using D3D9RenderTargetMask = uint8_t;

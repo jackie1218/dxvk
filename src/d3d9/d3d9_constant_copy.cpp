@@ -69,7 +69,7 @@ namespace dxvk {
     // Find index of highest statically indexed constant
     for (uint32_t i = useLength; i; i--) {
       if (useMask[i - 1u]) {
-        m_minCount = std::min(32u * i + bit::tzcnt(useMask[i - 1u]) - 31u, maxCount);
+        m_minCount = std::min(32u * i - bit::lzcnt(useMask[i - 1u]), maxCount);
         break;
       }
     }

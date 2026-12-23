@@ -75,6 +75,8 @@ namespace dxvk {
     FFPixelShader,
     FFViewport,
     FFPixelData,
+    FFInverseView,
+    FFLights,
     SharedPixelShaderData,
     DepthBounds,
     PointScale,
@@ -84,6 +86,7 @@ namespace dxvk {
     PushDataFfvs,
     PushDataFfps,
 
+    SamplerSpecData,
     SpecializationEntries,
   };
 
@@ -224,6 +227,7 @@ namespace dxvk {
     friend class D3D9SwapChainEx;
     friend struct D3D9WindowContext;
     friend class D3D9ConstantBuffer;
+    friend class D3D9StateBlock;
     friend class D3D9UserDefinedAnnotation;
     friend class DxvkLegacyD3DDeviceBridge;
     friend D3D9VkInteropDevice;
@@ -794,6 +798,50 @@ namespace dxvk {
             DWORD                      Stage,
             D3D9TextureStageStateTypes Type,
             DWORD                      Value);
+
+    HRESULT SetVertexDeclarationInternal(D3D9VertexDecl* decl);
+    HRESULT SetIndicesInternal(D3D9IndexBuffer* buffer);
+    HRESULT SetRenderStateInternal(D3DRENDERSTATETYPE State, DWORD Value);
+    HRESULT SetStateSamplerStateInternal(
+            DWORD               StateSampler,
+            D3DSAMPLERSTATETYPE Type,
+            DWORD               Value);
+    HRESULT SetStreamSourceInternal(
+            UINT              StreamNumber,
+            D3D9VertexBuffer* buffer,
+            UINT              OffsetInBytes,
+            UINT              Stride);
+    HRESULT SetStreamSourceFreqInternal(UINT StreamNumber, UINT Setting);
+    HRESULT SetStateTextureInternal(DWORD StateSampler, IDirect3DBaseTexture9* pTexture);
+    HRESULT SetVertexShaderInternal(D3D9VertexShader* shader);
+    HRESULT SetPixelShaderInternal(D3D9PixelShader* shader);
+    HRESULT SetMaterialInternal(const D3DMATERIAL9* pMaterial);
+    HRESULT SetLightInternal(DWORD Index, const D3DLIGHT9* pLight);
+    HRESULT LightEnableInternal(DWORD Index, BOOL Enable);
+    HRESULT SetStateTransformInternal(uint32_t idx, const D3DMATRIX* pMatrix);
+    HRESULT SetStateTextureStageStateInternal(
+            DWORD                      Stage,
+            D3D9TextureStageStateTypes Type,
+            DWORD                      Value);
+    HRESULT SetViewportInternal(const D3DVIEWPORT9* pViewport);
+    HRESULT SetScissorRectInternal(const RECT* pRect);
+    HRESULT SetClipPlaneInternal(DWORD Index, const float* pPlane);
+    HRESULT SetVertexShaderConstantFInternal(
+            UINT   StartRegister,
+      const float* pConstantData,
+            UINT   Vector4fCount);
+    HRESULT SetVertexShaderConstantIInternal(
+            UINT StartRegister,
+      const int* pConstantData,
+            UINT Vector4iCount);
+    HRESULT SetPixelShaderConstantFInternal(
+            UINT   StartRegister,
+      const float* pConstantData,
+            UINT   Vector4fCount);
+    HRESULT SetPixelShaderConstantIInternal(
+            UINT StartRegister,
+      const int* pConstantData,
+            UINT Vector4iCount);
 
     VkPipelineStageFlags GetEnabledShaderStages() const {
       return m_dxvkDevice->getShaderPipelineStages();
@@ -1624,9 +1672,15 @@ namespace dxvk {
     D3D9RTSlotTracking              m_rtSlotTracking;
 
     D3D9VBSlotTracking              m_vbSlotTracking;
+    bool                            m_ibUploadPerDraw  = false;
 
     bool                            m_isSWVP;
     bool                            m_ffZTest          = false;
+
+    Matrix4                         m_cachedInverseView = Matrix4(1.0f);
+    small_vector<uint32_t, 8>       m_enabledLights;
+    std::array<D3D9Light, caps::MaxEnabledLights> m_cachedLights = {};
+    uint32_t                        m_cachedLightCount = 0u;
 
     // the enablement of below features is tracked independently
     // of render states both due to complexity and to avoid
