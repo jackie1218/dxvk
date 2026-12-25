@@ -53,10 +53,15 @@ namespace dxvk {
   struct D3D9WindowContext {
     Rc<Presenter>                  presenter;
 
+    Rc<DxvkImage>                  presentImage;
+    Rc<DxvkImageView>              presentImageView;
+    Rc<DxvkImageView>              presentBlitView;
+
     uint64_t                       frameId = D3D9DeviceEx::MaxFrameLatency;
     Rc<sync::Fence>                frameLatencySignal;
 
     uint32_t                       deviceResetCounter = 0u;
+    bool                           hasPresented = false;
   };
 
   using D3D9SwapChainExBase = D3D9DeviceChild<IDirect3DSwapChain9Ex>;
